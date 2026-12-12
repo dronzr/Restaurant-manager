@@ -6,7 +6,8 @@ import {
   readGuest, setCookie, signToken, topics, type Restaurant,
 } from '@/lib/server';
 import { billOf, menuFor, ordersFor, paymentsFor } from '@/lib/queries';
-import { CALL_REASONS, GUEST_COLORS, LIMITS, PAY_METHODS, QUIZ, REVIEW_TAGS } from '@/lib/shared';
+import { CALL_REASONS, GUEST_COLORS, LIMITS, PAY_METHODS, REACTIONS, REVIEW_TAGS } from '@/lib/shared';
+import { challengeView, duelAnswer, ensureTeam, initState, myRun, quizAnswer, quizStart, raceDone, runView, scoreboard, tttMove, withChallenge, type Challenge } from '@/lib/games';
 
 type Ctx = { params: Promise<{ slug: string }> };
 
@@ -33,7 +34,11 @@ async function badQr(r: Restaurant, t: { id: string; number: number }, req: Next
 
 function publicRestaurant(r: Restaurant, menu: Awaited<ReturnType<typeof menuFor>>, joined: boolean) {
   const deal = r.deal_on && r.deal_item_id ? menu.find(m => m.id === r.deal_item_id && !m.sold_out) : undefined;
-  return { name: r.name, tagline: r.tagline, wifi: joined && r.wifi_ssid ? { ssid: r.wifi_ssid, pass: r.wifi_pass } : null, deal: deal ? { name: deal.name, price: r.deal_price, usual: deal.price_full } : null };
+  return {
+    name: r.name, tagline: r.tagline, address: r.address, wifi: joined && r.wifi_ssid ? { ssid: r.wifi_ssid, pass: r.wifi_pass } : null,
+    deal: deal ? { name: deal.name, price: r.deal_price, usual: deal.price_full } : null,
+    games: r.games_on ? r.games : [], challenges: r.games_on && r.challenges_on, prize: r.prize, prizeTime: r.prize_time, pauseOnFood: r.pause_on_food, googleReview: r.google_review_url,
+  };
 }
 
 /* ---------------- GET: everything the guest screen needs ---------------- */
@@ -48,7 +53,7 @@ export function GET(req: NextRequest, ctx: Ctx) {
 
     if (g && g.open) {
       const sid = g.claims.sid;
-      const sess = must(await db().from('table_sessions').select('id, bill_requested, dining_tables(number)').eq('id', sid).single()) as unknown as { id: string; bill_requested: boolean; dining_tables: { number: number } };
+      const sess = must(await db().from('table_sessions').select('id, bill_requested, confirm_all, dining_tables(number)').eq('id', sid).single()) as unknown as { id: string; bill_requested: boolean; confirm_all: boolean; dining_tables: { number: number } };
       if (Number.isFinite(tableParam) && tableParam > 0 && tableParam !== sess.dining_tables.number) {
         // they scanned a different table: drop the old join and show that table instead
       } else {
@@ -57,16 +62,14 @@ export function GET(req: NextRequest, ctx: Ctx) {
         const bill = billOf(orders);
         const pays = await paymentsFor([sid]);
         const paid = pays.reduce((s, p) => s + p.amount, 0);
-        const call = must(await db().from('service_calls').select('id, reason, ack_by, created_at').eq('session_id', sid).is('done_at', null).order('created_at', { ascending: false }).limit(1)) as { id: string; reason: string; ack_by: string | null }[];
-        const open = must(await db().from('table_sessions').select('id, dining_tables(number)').eq('restaurant_id', r.id).is('closed_at', null)) as unknown as { id: string; dining_tables: { number: number } }[];
-        const scores = open.length ? must(await db().from('quiz_scores').select('session_id, points').in('session_id', open.map(o => o.id))) as { session_id: string; points: number }[] : [];
-        const board = open.map(o => ({ table: o.dining_tables.number, points: scores.filter(s => s.session_id === o.id).reduce((a, s) => a + s.points, 0), you: o.id === sid })).sort((a, b) => b.points - a.points).slice(0, 5);
+        const call = must(await db().from('service_calls').select('id, reason, note, ack_by, created_at').eq('session_id', sid).is('done_at', null).order('created_at', { ascending: false }).limit(1)) as { id: string; reason: string; ack_by: string | null }[];
         const hasConfirmed = orders.some(o => o.status === 'confirmed');
         return ok({
           mode: 'joined', restaurant: publicRestaurant(r, menu, true), menu, table: { number: sess.dining_tables.number },
           me: { id: g.guest.id, name: g.guest.name, color: g.guest.color }, guests, orders,
           bill: { items: bill.items, total: bill.total, paid, remaining: Math.max(0, bill.total - paid), mine: bill.items.filter(i => i.guest_id === g.guest.id).reduce((s, i) => s + i.unit_price * i.qty, 0), myPaid: pays.filter(p => p.guest_id === g.guest.id).reduce((s, p) => s + p.amount, 0), guestCount: guests.length, billRequested: sess.bill_requested },
-          call: call[0] || null, board, staffChecks: r.confirm_every || !hasConfirmed, topics: [topics.session(sid)],
+          call: call[0] || null, staffChecks: r.confirm_every || sess.confirm_all || !hasConfirmed, topics: [topics.session(sid)], now: Date.now(),
+          ...(await gamesPayload(r, sid, g.guest.id, req.nextUrl.searchParams.get('games') === '1')),
         });
       }
     }
@@ -83,10 +86,26 @@ export function GET(req: NextRequest, ctx: Ctx) {
 /* ---------------- POST: guest actions ---------------- */
 const JoinBody = z.object({ action: z.literal('join'), table: z.number().int().positive(), k: z.string().max(64), code: z.string().regex(/^\d{4}$/), name: z.string().trim().min(1).max(20) });
 const OrderBody = z.object({ action: z.literal('order'), items: z.array(z.object({ id: z.string().uuid(), portion: z.enum(['full', 'half']), qty: z.number().int().min(1).max(20), spice: z.enum(['', 'Mild', 'Regular', 'Extra hot']), note: z.string().max(60), deal: z.boolean() })).min(1).max(30) });
-const CallBody = z.object({ action: z.literal('call'), reason: z.string() });
+const CallBody = z.object({ action: z.literal('call'), reason: z.string(), note: z.string().max(80).optional() });
 const PayBody = z.object({ action: z.literal('pay'), split: z.enum(['mine', 'equal', 'custom']), custom: z.number().int().min(0).max(10_000_000).optional(), tipPct: z.union([z.literal(0), z.literal(5), z.literal(10), z.literal(15)]), method: z.string() });
-const ReviewBody = z.object({ action: z.literal('review'), stars: z.number().int().min(1).max(5), tags: z.array(z.string()).max(6), comment: z.string().max(300) });
-const QuizBody = z.object({ action: z.literal('quiz'), q: z.number().int().min(0).max(QUIZ.length - 1), answer: z.number().int().min(0).max(5) });
+const ReviewBody = z.object({ action: z.literal('review'), stars: z.number().int().min(1).max(5), tags: z.array(z.string()).max(6), comment: z.string().max(300), dishes: z.record(z.string().max(60), z.union([z.literal(1), z.literal(-1)])).optional() });
+const Id = z.string().uuid();
+const GameBody = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('quizStart') }),
+  z.object({ action: z.literal('quizAnswer'), runId: Id, answer: z.number().int().min(-1).max(5) }),
+  z.object({ action: z.literal('team'), shuffle: z.boolean() }),
+  z.object({ action: z.literal('look') }),
+  z.object({ action: z.literal('noChallenges'), off: z.boolean() }),
+  z.object({ action: z.literal('challenge'), to: Id, game: z.enum(['quiz', 'ttt', 'race']) }),
+  z.object({ action: z.literal('respond'), id: Id, accept: z.boolean() }),
+  z.object({ action: z.literal('cancel'), id: Id }),
+  z.object({ action: z.literal('duelAnswer'), id: Id, answer: z.number().int().min(0).max(5) }),
+  z.object({ action: z.literal('tttMove'), id: Id, cell: z.number().int().min(0).max(8) }),
+  z.object({ action: z.literal('raceDone'), id: Id, ms: z.number().int().min(0).max(3_600_000) }),
+  z.object({ action: z.literal('react'), id: Id, text: z.string() }),
+  z.object({ action: z.literal('seen'), id: Id }),
+]);
+const GAME_ACTIONS = new Set(['quizStart', 'quizAnswer', 'team', 'look', 'noChallenges', 'challenge', 'respond', 'cancel', 'duelAnswer', 'tttMove', 'raceDone', 'react', 'seen']);
 
 export function POST(req: NextRequest, ctx: Ctx) {
   return handle(async () => {
@@ -100,6 +119,8 @@ export function POST(req: NextRequest, ctx: Ctx) {
     const g = await readGuest(req, r);
     if (!g || !g.open) throw new ApiError(401, 'not_joined', g?.removed ? 'You were removed from this table.' : 'This table session has ended.');
     const sid = g.claims.sid, gid = g.guest.id;
+
+    if (GAME_ACTIONS.has(action)) return games(r, sid, gid, GameBody.parse(body));
 
     switch (action) {
       case 'order': {
@@ -119,7 +140,8 @@ export function POST(req: NextRequest, ctx: Ctx) {
           }
         }
         const prior = must(await db().from('orders').select('id').eq('session_id', sid).eq('status', 'confirmed').limit(1)) as unknown[];
-        const auto = !r.confirm_every && prior.length > 0;
+        const sx = must(await db().from('table_sessions').select('confirm_all').eq('id', sid).single()) as { confirm_all: boolean };
+        const auto = !r.confirm_every && !sx.confirm_all && prior.length > 0;
         const o = must(await db().from('orders').insert({ restaurant_id: r.id, session_id: sid, guest_id: gid, status: auto ? 'confirmed' : 'pending', confirmed_at: auto ? new Date().toISOString() : null, confirmed_by: auto ? 'auto' : null }).select('id').single()) as { id: string };
         must(await db().from('order_items').insert(lines.map(l => ({ ...l, restaurant_id: r.id, order_id: o.id }))));
         await notify(topics.staff(r.id), topics.session(sid));
@@ -129,7 +151,8 @@ export function POST(req: NextRequest, ctx: Ctx) {
         const b = CallBody.parse(body);
         if (!CALL_REASONS.includes(b.reason)) throw new ApiError(400, 'bad_reason');
         const open = must(await db().from('service_calls').select('id').eq('session_id', sid).is('done_at', null).limit(1)) as unknown[];
-        if (!open.length) must(await db().from('service_calls').insert({ restaurant_id: r.id, session_id: sid, guest_id: gid, reason: b.reason }));
+        if (!open.length) must(await db().from('service_calls').insert({ restaurant_id: r.id, session_id: sid, guest_id: gid, reason: b.reason, note: (b.note || '').trim() }));
+        if (b.reason === 'Bring the bill') must(await db().from('table_sessions').update({ bill_requested: true }).eq('id', sid));
         await notify(topics.staff(r.id), topics.session(sid));
         return ok();
       }
@@ -161,24 +184,13 @@ export function POST(req: NextRequest, ctx: Ctx) {
       case 'review': {
         const b = ReviewBody.parse(body);
         const tags = b.tags.filter(t => REVIEW_TAGS.includes(t));
-        must(await db().from('reviews').insert({ restaurant_id: r.id, session_id: sid, guest_id: gid, stars: b.stars, tags, comment: b.comment.trim() }));
+        must(await db().from('reviews').insert({ restaurant_id: r.id, session_id: sid, guest_id: gid, stars: b.stars, tags, comment: b.comment.trim(), dish_votes: b.dishes || {} }));
         if (b.stars <= 3) {
           const s = must(await db().from('table_sessions').select('table_id, dining_tables(number)').eq('id', sid).single()) as unknown as { table_id: string; dining_tables: { number: number } };
           must(await db().from('alerts').insert({ restaurant_id: r.id, table_id: s.table_id, kind: 'review', message: `${g.guest.name} at Table ${s.dining_tables.number} rated ${b.stars}★${tags.length ? ' (' + tags.join(', ') + ')' : ''}${b.comment.trim() ? ': "' + b.comment.trim().slice(0, 80) + '"' : ''}. They may still be at the table.` }));
           await notify(topics.staff(r.id));
         }
         return ok();
-      }
-      case 'quiz': {
-        const b = QuizBody.parse(body);
-        const right = QUIZ[b.q].c === b.answer;
-        if (right) {
-          const cur = must(await db().from('quiz_scores').select('points').eq('guest_id', gid).maybeSingle()) as { points: number } | null;
-          const points = Math.min(QUIZ.length, (cur?.points || 0) + 1);
-          must(await db().from('quiz_scores').upsert({ guest_id: gid, restaurant_id: r.id, session_id: sid, points }));
-          await notify(topics.session(sid));
-        }
-        return ok({ right, correct: QUIZ[b.q].a[QUIZ[b.q].c] });
       }
       default:
         throw new ApiError(400, 'unknown_action');
@@ -219,4 +231,98 @@ async function join(req: NextRequest, r: Restaurant, b: z.infer<typeof JoinBody>
   setCookie(res, guestCookie(r.slug), token, 8 * 3600);
   if (dev.isNew) setCookie(res, DEVICE_COOKIE, dev.id, 60 * 60 * 24 * 365);
   return res;
+}
+
+/* ---------------- games and table challenges ---------------- */
+type Teams = { from: { team: string; table: number; session: string }; to: { team: string; table: number; session: string } };
+async function teamsOf(c: Challenge): Promise<Teams> {
+  const rows = must(await db().from('table_sessions').select('id, team, dining_tables(number)').in('id', [c.from_session, c.to_session])) as unknown as { id: string; team: string; dining_tables: { number: number } }[];
+  const f = rows.find(x => x.id === c.from_session), t = rows.find(x => x.id === c.to_session);
+  return { from: { team: f?.team || 'Team', table: f?.dining_tables.number || 0, session: c.from_session }, to: { team: t?.team || 'Team', table: t?.dining_tables.number || 0, session: c.to_session } };
+}
+// The challenge this table should see now: an invite, a game in play, or a result not yet closed.
+async function currentChallenge(sid: string): Promise<Challenge | null> {
+  const since = new Date(Date.now() - 20 * 60000).toISOString();
+  const rows = must(await db().from('challenges').select('*').or(`from_session.eq.${sid},to_session.eq.${sid}`).gte('created_at', since).order('created_at', { ascending: false }).limit(5)) as Challenge[];
+  for (const c0 of rows) {
+    let c = c0;
+    if (c.status === 'pending' || c.status === 'active') c = await withChallenge(c.id, sid);
+    const side = c.from_session === sid ? 'from' : 'to';
+    if (c.status === 'pending' || c.status === 'active') return c;
+    if (c.status === 'done' && !c.state.seen?.[side]) return c;
+    if ((c.status === 'declined' || c.status === 'expired') && side === 'from' && !c.state.seen?.from && Date.now() - Date.parse(c.updated_at) < 60000) return c;
+  }
+  return null;
+}
+async function gamesPayload(r: Restaurant, sid: string, gid: string, full: boolean) {
+  if (!r.games_on) return { games: null };
+  const [run, ch] = await Promise.all([myRun(gid), r.challenges_on ? currentChallenge(sid) : Promise.resolve(null)]);
+  const challenge = ch ? challengeView(ch, ch.from_session === sid ? 'from' : 'to', await teamsOf(ch)) : null;
+  const out: Record<string, unknown> = { quiz: runView(run), challenge };
+  if (full) {
+    out.board = await scoreboard(r, sid);
+    out.team = await ensureTeam(r, sid);
+    if (r.challenges_on) out.rivals = await rivals(r, sid);
+    const me = must(await db().from('table_sessions').select('no_challenges').eq('id', sid).single()) as { no_challenges: boolean };
+    out.noChallenges = me.no_challenges;
+  }
+  return { games: out };
+}
+// Other seated tables this table could challenge.
+async function rivals(r: Restaurant, sid: string) {
+  const open = must(await db().from('table_sessions').select('id, team, no_challenges, looking_until, dining_tables(number)').eq('restaurant_id', r.id).is('closed_at', null).neq('id', sid)) as unknown as { id: string; team: string; no_challenges: boolean; looking_until: string | null; dining_tables: { number: number } }[];
+  if (!open.length) return [];
+  const ids = open.map(o => o.id);
+  const busy = must(await db().from('challenges').select('from_session, to_session').in('status', ['pending', 'active']).or(`from_session.in.(${ids.join(',')}),to_session.in.(${ids.join(',')})`)) as { from_session: string; to_session: string }[];
+  const orders = await ordersFor(ids);
+  const board = await scoreboard(r, null);
+  return open.map(o => {
+    const items = orders.filter(x => x.session_id === o.id && x.status === 'confirmed').flatMap(x => x.items);
+    const eating = items.length > 0 && items.every(i => i.status === 'served');
+    const inGame = busy.some(b => b.from_session === o.id || b.to_session === o.id);
+    const state = o.no_challenges ? 'off' : inGame ? 'busy' : eating ? 'eating' : 'waiting';
+    return { id: o.id, table: o.dining_tables.number, team: o.team || `Table ${o.dining_tables.number}`, state, looking: !!o.looking_until && Date.parse(o.looking_until) > Date.now(), wins: board.find(b => b.table === o.dining_tables.number)?.wins || 0 };
+  }).sort((a, b) => (a.state === 'waiting' ? 0 : 1) - (b.state === 'waiting' ? 0 : 1) || Number(b.looking) - Number(a.looking) || a.table - b.table);
+}
+
+async function games(r: Restaurant, sid: string, gid: string, b: z.infer<typeof GameBody>): Promise<NextResponse> {
+  if (!r.games_on) throw new ApiError(403, 'games_off', 'Games are switched off right now.');
+  const needChallenges = () => { if (!r.challenges_on) throw new ApiError(403, 'challenges_off', 'Table challenges are switched off right now.'); };
+  switch (b.action) {
+    case 'quizStart': return ok({ quiz: await quizStart(r, sid, gid) });
+    case 'quizAnswer': return ok(await quizAnswer(r, sid, gid, b.runId, b.answer));
+    case 'team': { const team = await ensureTeam(r, sid, b.shuffle); await notify(topics.session(sid)); return ok({ team }); }
+    case 'look': must(await db().from('table_sessions').update({ looking_until: new Date(Date.now() + 5 * 60000).toISOString() }).eq('id', sid)); return ok();
+    case 'noChallenges': must(await db().from('table_sessions').update({ no_challenges: b.off }).eq('id', sid)); await notify(topics.session(sid)); return ok();
+    case 'challenge': {
+      needChallenges();
+      const target = must(await db().from('table_sessions').select('id, no_challenges, closed_at').eq('id', b.to).eq('restaurant_id', r.id).maybeSingle()) as { id: string; no_challenges: boolean; closed_at: string | null } | null;
+      if (!target || target.closed_at || target.id === sid) throw new ApiError(404, 'no_table', 'That table has left.');
+      if (target.no_challenges) throw new ApiError(409, 'not_playing', 'That table is not taking challenges right now.');
+      if (await currentChallenge(sid).then(c => c && (c.status === 'pending' || c.status === 'active'))) throw new ApiError(409, 'busy', 'Finish your current challenge first.');
+      if (await currentChallenge(b.to).then(c => c && (c.status === 'pending' || c.status === 'active'))) throw new ApiError(409, 'busy_them', 'That table is already playing. Try another table.');
+      await ensureTeam(r, sid); await ensureTeam(r, b.to);
+      const c = must(await db().from('challenges').insert({ restaurant_id: r.id, from_session: sid, to_session: b.to, game: b.game }).select('id').single()) as { id: string };
+      await notify(topics.session(sid), topics.session(b.to));
+      return ok({ id: c.id });
+    }
+    case 'respond': {
+      needChallenges();
+      await withChallenge(b.id, sid, (c, side) => {
+        if (side !== 'to' || c.status !== 'pending') return;
+        return { ...c, status: b.accept ? 'active' : 'declined', state: b.accept ? { ...initState(c.game) } as Challenge['state'] : c.state };
+      });
+      return ok();
+    }
+    case 'cancel': await withChallenge(b.id, sid, c => c.status === 'pending' || c.status === 'active' ? { ...c, status: 'cancelled' } : undefined); return ok();
+    case 'duelAnswer': await withChallenge(b.id, sid, (c, side) => duelAnswer(c, side, b.answer)); return ok();
+    case 'tttMove': await withChallenge(b.id, sid, (c, side) => tttMove(c, side, b.cell)); return ok();
+    case 'raceDone': await withChallenge(b.id, sid, (c, side) => raceDone(c, side, b.ms)); return ok();
+    case 'react': {
+      if (!REACTIONS.includes(b.text)) throw new ApiError(400, 'bad_reaction');
+      await withChallenge(b.id, sid, (c, side) => ({ ...c, state: { ...c.state, reactions: { ...(c.state.reactions || {}), [side]: { t: b.text, at: Date.now() } } } }));
+      return ok();
+    }
+    case 'seen': await withChallenge(b.id, sid, (c, side) => (c.status === 'pending' || c.status === 'active') ? undefined : ({ ...c, state: { ...c.state, seen: { ...(c.state.seen || {}), [side]: true } } })); return ok();
+  }
 }

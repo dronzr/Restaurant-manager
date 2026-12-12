@@ -77,6 +77,8 @@ export function clientIp(req: NextRequest): string {
 export type Restaurant = {
   id: string; slug: string; name: string; tagline: string; wifi_ssid: string; wifi_pass: string;
   confirm_every: boolean; deal_on: boolean; deal_item_id: string | null; deal_price: number;
+  address: string; games_on: boolean; games: string[]; challenges_on: boolean; prize: string; prize_time: string;
+  pause_on_food: boolean; google_review_url: string;
 };
 export async function getRestaurant(slug: string): Promise<Restaurant> {
   if (!/^[a-z0-9-]{3,40}$/.test(slug)) throw new ApiError(404, 'not_found', 'Restaurant not found.');

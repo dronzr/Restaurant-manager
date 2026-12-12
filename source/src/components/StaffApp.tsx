@@ -1,70 +1,145 @@
 'use client';
 import { useState } from 'react';
-import { StaffGate, api, useNow, useToast } from './client';
-import { mins, rs, stationName, type Order, type Role } from '@/lib/shared';
+import { StaffGate, StaffTop, api, useNow, useToast } from './client';
+import { Av, Icon, Modal, TBadge, Toggle, Veg } from './ui';
+import { CATEGORY_ORDER, clock, rs, stationName, type Order, type Role } from '@/lib/shared';
 
-type TableView = { id: string; number: number; seats: number; state: string; session: null | { id: string; party: number; code: string; failed: number; locked: boolean; openedAt: string; total: number; paid: number; guests: { id: string; name: string; color: string }[] } };
+type Sess = {
+  id: string; party: number; code: string; failed: number; locked: boolean; openedAt: string; label: string; confirmAll: boolean; billRequested: boolean; openedBy: string;
+  total: number; paid: number; tips: number; guests: { id: string; name: string; color: string; paid: number }[];
+  orders: { id: string; status: string; created_at: string; guest: string; items: { name: string; qty: number; status: string; portion: string }[] }[];
+  payments: { amount: number; tip: number; method: string; status: string; created_at: string; name: string }[];
+};
+type TableView = { id: string; number: number; seats: number; state: string; session: Sess | null };
 type Data = {
   me: { name: string; role: Role }; restaurant: { name: string }; topics: string[]; tables: TableView[];
   alerts: { id: string; kind: string; message: string; created_at: string; table: number; locked: boolean; table_id: string | null }[];
-  calls: { id: string; table: number; reason: string; created_at: string; ack_by: string | null; name: string }[];
-  pending: Order[]; ready: Order[]; cash: { id: string; table: number; name: string; amount: number; tip: number }[];
-  stock: { id: string; name: string; category: string; station: string; sold_out: boolean }[];
+  calls: { id: string; table: number; reason: string; note: string; created_at: string; ack_by: string | null; name: string }[];
+  pending: Order[]; ready: Order[]; cash: { id: string; table: number; name: string; amount: number; tip: number; session_id: string }[];
+  stock: { id: string; name: string; category: string; station: string; sold_out: boolean; price: number; veg: boolean }[];
 };
-const STATE: Record<string, [string, string]> = { free: ['Free', '#8C7A68'], seated: ['Seated', '#E8D7B7'], ordering: ['New order', '#E8D7B7'], waiting: ['Food coming', '#C9A27A'], eating: ['Eating', '#7FA585'], help: ['Needs help', '#E0604B'], bill: ['Bill', '#E4B343'], paid: ['Paid', '#4F8A5B'] };
+// colour strip, label
+const STATE: Record<string, [string, string]> = { free: ['', 'Free'], seated: ['#0E7A5A', 'Seated'], ordering: ['#0E7A5A', 'New order'], waiting: ['#0E7A5A', 'Food coming'], eating: ['#2F6FDB', 'Eating'], help: ['#D93F3F', 'Needs you'], bill: ['#F5A524', 'Bill'], paid: ['#0E7A5A', 'Paid'] };
 
-export default function StaffApp({ slug }: { slug: string }) {
-  return <StaffGate<Data> slug={slug} url={`/api/r/${slug}/staff`} title="Staff login" current="staff">{(d, reload) => <Floor slug={slug} d={d} reload={reload} />}</StaffGate>;
+export default function StaffApp({ slug, view }: { slug: string; view: 'staff' | 'stock' }) {
+  return <StaffGate<Data> slug={slug} url={`/api/r/${slug}/staff`}>{(d, reload) => <>
+    <StaffTop slug={slug} me={d.me} name={d.restaurant.name} current={view} />
+    {view === 'stock' ? <Stock slug={slug} d={d} reload={reload} /> : <Floor slug={slug} d={d} reload={reload} />}
+  </>}</StaffGate>;
 }
+
+function useAct(slug: string, reload: () => Promise<void>) {
+  const toast = useToast();
+  const [busy, setBusy] = useState('');
+  const act = async (body: Record<string, unknown>, msg?: string) => {
+    const key = JSON.stringify(body); if (busy === key) return null; setBusy(key);
+    try { const r = await api<Record<string, unknown>>(`/api/r/${slug}/staff`, body); if (msg) toast.show(msg); await reload(); return r; }
+    catch (e) { toast.show(e instanceof Error ? e.message : 'Something went wrong.'); return null; } finally { setBusy(''); }
+  };
+  return { act, toast };
+}
+const since = (now: number, iso: string) => { const m = Math.max(0, Math.round((now - Date.parse(iso)) / 60000)); return m < 1 ? 'just now' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}`; };
 
 function Floor({ slug, d, reload }: { slug: string; d: Data; reload: () => Promise<void> }) {
   const now = useNow(15000);
-  const toast = useToast();
-  const [tab, setTab] = useState<'floor' | 'stock'>('floor');
-  const [sel, setSel] = useState<string | null>(null);
-  const [party, setParty] = useState(2);
-  const [closeArm, setCloseArm] = useState<string | null>(null);
-  const act = async (body: Record<string, unknown>, msg?: string) => { try { await api(`/api/r/${slug}/staff`, body); if (msg) toast.show(msg); await reload(); } catch (e) { toast.show(e instanceof Error ? e.message : 'Something went wrong.'); } };
-  const ago = (iso: string) => mins(now - Date.parse(iso)) + ' ago';
-  const selT = d.tables.find(t => t.id === sel) || d.tables[0];
-  const queue = d.alerts.length + d.calls.length + d.pending.length + d.ready.length + d.cash.length;
+  const { act, toast } = useAct(slug, reload);
+  const [open, setOpen] = useState<string | null>(null);
+  const [seat, setSeat] = useState<TableView | null>(null);
+  const [seated, setSeated] = useState<{ table: number; code: string } | null>(null);
+  const openT = d.tables.find(t => t.id === open) || null;
+  const count = d.alerts.length + d.calls.length + d.pending.length + d.ready.length + d.cash.length;
+  const qi = (n: number | string, c: string) => <TBadge n={n} c={c} s={44} />;
+  return <div className="floor">
+    <aside className="todo" aria-label="To do">
+      <div className="row between"><h2 className="h2">To do</h2>{count > 0 && <span className="pill" style={{ background: 'var(--r)', color: '#fff', minWidth: 26, justifyContent: 'center' }}>{count}</span>}</div>
+      {!count && <div className="box col center" style={{ padding: 24 }}><Icon n="check" s={28} c="#0E7A5A" w={3} /><b>All caught up</b><span className="sm mut">New orders, calls and payments show up here.</span></div>}
+      {d.calls.map(c => <div key={c.id} className="qitem r"><div className="row">{qi(c.table, '#D93F3F')}<div className="col grow" style={{ gap: 1 }}><b>{c.reason === 'Bring the bill' ? 'Wants the bill' : `Needs ${c.reason.toLowerCase()}`}</b><span className="sm" style={{ color: 'var(--rt)' }}>{c.name} · {since(now, c.created_at)}{c.note ? ` · “${c.note}”` : ''}</span></div>
+        {c.ack_by ? <button className="btn ghost sm" onClick={() => act({ action: 'callDone', callId: c.id })}>Done</button> : <button className="btn red sm" onClick={() => act({ action: 'callAck', callId: c.id }, 'The table can see you are coming')}>On my way</button>}</div>
+        {c.ack_by && <span className="xs" style={{ color: 'var(--rt)' }}>{c.ack_by} is going</span>}</div>)}
+      {d.pending.map(o => { const total = o.items.reduce((s, i) => s + i.qty * i.unit_price, 0); return <div key={o.id} className="qitem g"><div className="row">{qi(o.table_number || '', '#0E7A5A')}<div className="col grow" style={{ gap: 1 }}><b>New order · {rs(total)}</b><span className="sm mut">{o.guest_name} · {since(now, o.created_at)}</span></div></div>
+        <div className="col" style={{ gap: 4, paddingLeft: 4 }}>{o.items.map(i => <span key={i.id} className="sm">{i.qty}× {i.name}{i.portion === 'half' ? ' (Half)' : ''}{i.spice_pref ? <> · <b>{i.spice_pref}</b></> : null}{i.note && <span style={{ color: 'var(--sd)', display: 'block' }}>“{i.note}”</span>}</span>)}</div>
+        <div className="row" style={{ gap: 8 }}><button className="btn ghost sm" onClick={() => act({ action: 'reject', orderId: o.id }, 'Order sent back. Please go to the table.')}>Reject</button><button className="btn pri sm grow" onClick={() => act({ action: 'confirm', orderId: o.id }, 'Sent to the kitchen')}>Send to kitchen</button></div></div>; })}
+      {d.ready.map(o => <div key={o.id} className="qitem"><div className="row">{qi(o.table_number || '', '#15181D')}<div className="col grow" style={{ gap: 1 }}><b>Pick up from {[...new Set(o.items.filter(i => i.status === 'ready').map(i => stationName(i.station)))].join(' & ')}</b><span className="sm mut">{o.items.filter(i => i.status === 'ready').map(i => `${i.qty}× ${i.name}`).join(', ')}</span></div><button className="btn ghost sm" onClick={() => act({ action: 'served', orderId: o.id })}>Served</button></div></div>)}
+      {d.cash.map(c => <div key={c.id} className="qitem s"><div className="row">{qi(c.table, '#F5A524')}<div className="col grow" style={{ gap: 1 }}><b>Collect cash · {rs(c.amount + c.tip)}</b><span className="sm" style={{ color: 'var(--st)' }}>{c.name}{c.tip ? ` · incl. ${rs(c.tip)} tip` : ''}</span></div><button className="btn dark sm" onClick={() => act({ action: 'cashOk', paymentId: c.id }, 'Cash marked as collected')}>Collected</button></div></div>)}
+      {d.alerts.map(a => <div key={a.id} className={`qitem ${a.kind === 'security' ? 's' : 'r'}`}><div className="row" style={{ alignItems: 'flex-start' }}><Icon n={a.kind === 'security' ? 'shield' : 'star'} s={20} c={a.kind === 'security' ? '#B7791F' : '#D93F3F'} /><span className="sm grow" style={{ lineHeight: '19px' }}>{a.message}</span></div>
+        <div className="row" style={{ gap: 8, justifyContent: 'flex-end' }}>{a.locked && <button className="btn dark sm" onClick={() => { const t = d.tables.find(x => x.id === a.table_id); if (t?.session) act({ action: 'unlock', sessionId: t.session.id }, 'Table unlocked'); }}>Unlock table</button>}<button className="btn ghost sm" onClick={() => act({ action: 'dismiss', alertId: a.id })}>Dismiss</button></div></div>)}
+    </aside>
+    <main className="tables">
+      <div className="row between wrap"><h2 className="h2">Tables</h2><div className="row wrap sm mut" style={{ gap: 14 }}>{[['#D5D8DE', 'Free'], ['#0E7A5A', 'Ordering'], ['#2F6FDB', 'Eating'], ['#F5A524', 'Bill'], ['#D93F3F', 'Needs you']].map(([c, l]) => <span key={l} className="row" style={{ gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 3, background: c }} />{l}</span>)}</div></div>
+      <div className="tgrid">{d.tables.map(t => { const s = t.session; const [c, label] = STATE[t.state] || ['', t.state]; if (!s) return <button key={t.id} className="tcard free" onClick={() => setSeat(t)}><span className="num" style={{ color: 'var(--mut)' }}>{t.number}</span><span className="col" style={{ gap: 2 }}><b style={{ color: 'var(--g)' }}>+ Seat guests</b><span className="sm mut">Free · {t.seats} seats</span></span></button>;
+        const left = s.total - s.paid;
+        return <button key={t.id} className="tcard" style={{ ['--tc' as string]: c }} onClick={() => setOpen(t.id)}>
+          <span className="row between" style={{ alignItems: 'flex-start' }}><span className="num">{t.number}</span><span className="sm mut">{since(now, s.openedAt)}</span></span>
+          <span className="col" style={{ gap: 2 }}><b style={{ color: t.state === 'help' ? 'var(--rd)' : 'var(--ink)' }}>{label}{t.state === 'bill' && left > 0 ? ` · ${rs(left)} left` : ''}{s.locked ? ' · locked' : ''}</b><span className="sm mut ell">{s.label ? `${s.label} · ` : ''}{s.guests.length ? `${s.guests.length} on app` : `code ${s.code}`} · {s.party} guests{s.total ? ` · ${rs(s.total)}` : ''}</span></span></button>; })}</div>
+      {seated && <div className="card row wrap" style={{ gap: 20 }}><div className="col" style={{ gap: 2 }}><span className="sm mut b">Table {seated.table} · code for guests</span><span className="hf" style={{ fontSize: 40, fontWeight: 800, letterSpacing: 10 }}>{seated.code}</span></div><span className="sm mut grow">Tell the guests this code. They type it after scanning the QR on the table.</span><button className="btn ghost sm" onClick={() => setSeated(null)}>Done</button></div>}
+    </main>
+    {openT?.session && <TableDrawer t={openT} s={openT.session} now={now} act={act} onClose={() => setOpen(null)} />}
+    {seat && <SeatModal t={seat} onClose={() => setSeat(null)} onSeat={async (party, label, confirmAll) => { const r = await act({ action: 'seat', tableId: seat.id, party, label, confirmAll }); if (r) { setSeated({ table: seat.number, code: String(r.code || '') }); setSeat(null); } }} />}
+    {toast.node}
+  </div>;
+}
 
-  return <section className="p-staff"><div className="tablet">
-    <div className="th"><div className="row" style={{ gap: 12 }}><h2>Floor</h2>{queue > 0 && <span className="badge" style={{ background: '#5A2A20', color: 'var(--acc2)' }}>{queue} need{queue === 1 ? 's' : ''} you</span>}</div>
-      <div className="tabsd"><button className={tab === 'floor' ? 'on' : ''} onClick={() => setTab('floor')}>Floor</button><button className={tab === 'stock' ? 'on' : ''} onClick={() => setTab('stock')}>Menu stock</button></div></div>
-    <div className="sbody">{tab === 'stock' ? (
-      <div className="floor"><h3 style={{ fontSize: 17 }}>Menu stock</h3><span className="dm">Mark a dish sold out and it greys out on every guest&apos;s phone at once.</span>
-        <div className="list">{d.stock.map(m => <div key={m.id} className="li"><span className="col" style={{ gap: 2 }}><b>{m.name}</b><span className="dm">{m.category} · {stationName(m.station)}</span></span><button className={`tog ${m.sold_out ? 'off' : 'on'}`} onClick={() => act({ action: 'stock', itemId: m.id, soldOut: !m.sold_out })}>{m.sold_out ? 'Sold out' : 'Available'}</button></div>)}</div></div>
-    ) : (<>
-      <div className="queue"><span className="dlbl">Needs you · {queue}</span>
-        {d.alerts.map(a => <div key={a.id} className="dcard alert"><div className="row between"><b>{a.kind === 'review' ? 'Unhappy guest' : 'Security'}{a.table ? ` · Table ${a.table}` : ''}</b><span className="dm">{ago(a.created_at)}</span></div><span className="dm" style={{ color: '#F3C9BF' }}>{a.message}</span>
-          <div className="row">{a.kind === 'security' && a.locked && <button className="dbtn lt" onClick={() => { const s = d.tables.find(t => t.id === a.table_id)?.session; if (s) act({ action: 'unlock', sessionId: s.id }, 'Joining unlocked'); }}>Unlock joining</button>}<button className="dbtn ln" onClick={() => act({ action: 'dismiss', alertId: a.id })}>Dismiss</button></div></div>)}
-        {d.calls.map(c => <div key={c.id} className="dcard hot"><div className="row between wrapr"><div className="col" style={{ gap: 2 }}><b style={{ fontSize: 16 }}>Table {c.table} · Call waiter</b><span style={{ color: 'var(--acc2)', fontSize: 13 }}>{c.name}: {c.reason} · {ago(c.created_at)}</span></div>
-          {c.ack_by ? <button className="dbtn ok" onClick={() => act({ action: 'callDone', callId: c.id })}>Done</button> : <button className="dbtn pri" onClick={() => act({ action: 'callAck', callId: c.id })}>On my way</button>}</div></div>)}
-        {d.pending.map(o => <div key={o.id} className="dcard new"><div className="row between"><b style={{ fontSize: 16 }}>Table {o.table_number} · New order</b><span className="dm">{o.guest_name} · {ago(o.created_at)}</span></div>
-          <div className="col" style={{ gap: 4 }}>{o.items.map(i => <div key={i.id}><div className="row between" style={{ fontSize: 14, color: '#EADFCB' }}><span>{i.name}{i.portion === 'half' ? ' (Half)' : ''}{i.spice_pref ? ` · ${i.spice_pref}` : ''}</span><span>×{i.qty}</span></div>{i.note && <span style={{ fontSize: 12, color: 'var(--acc2)' }}>Note: {i.note}</span>}</div>)}</div>
-          <div className="dm">{o.items.reduce((s, i) => s + i.qty, 0)} items · <b style={{ color: '#fff' }}>{rs(o.items.reduce((s, i) => s + i.qty * i.unit_price, 0))}</b></div>
-          <div className="row"><button className="dbtn ln" onClick={() => act({ action: 'reject', orderId: o.id })}>Reject</button><button className="dbtn pri" style={{ flex: 1 }} onClick={() => act({ action: 'confirm', orderId: o.id })}>Send to kitchen →</button></div></div>)}
-        {d.ready.map(o => { const its = o.items.filter(i => i.status === 'ready'); return <div key={o.id} className="dcard"><div className="row between wrapr"><div className="col" style={{ gap: 2 }}><b style={{ fontSize: 16 }}>Table {o.table_number} · Food ready</b><span className="dm">{its.map(i => `${i.qty}× ${i.name}`).join(', ')} · pick up at {[...new Set(its.map(i => stationName(i.station)))].join(', ')}</span></div><button className="dbtn ok" onClick={() => act({ action: 'served', orderId: o.id })}>Served</button></div></div>; })}
-        {d.cash.map(p => <div key={p.id} className="dcard"><div className="row between wrapr"><div className="col" style={{ gap: 2 }}><b style={{ fontSize: 16 }}>Table {p.table} · Collect cash</b><span className="dm">{p.name} · {rs(p.amount + p.tip)}{p.tip ? ` incl. ${rs(p.tip)} tip` : ''}</span></div><button className="dbtn ok" onClick={() => act({ action: 'cashOk', paymentId: p.id })}>Collected</button></div></div>)}
-        {queue === 0 && <div className="dcard"><span className="dm">All caught up. New orders, calls and alerts appear here instantly.</span></div>}
+function TableDrawer({ t, s, now, act, onClose }: { t: TableView; s: Sess; now: number; act: (b: Record<string, unknown>, m?: string) => Promise<unknown>; onClose: () => void }) {
+  const [closeArm, setCloseArm] = useState(false);
+  const left = s.total - s.paid;
+  const events = [
+    ...s.orders.map(o => ({ at: o.created_at, title: `Order · ${o.status === 'pending' ? 'waiting for you' : o.status === 'rejected' ? 'rejected' : o.items.every(i => i.status === 'served') ? 'served' : o.items.some(i => i.status === 'ready') ? 'ready' : 'in the kitchen'}`, sub: `${o.guest}: ${o.items.map(i => `${i.name}${i.qty > 1 ? ' ×' + i.qty : ''}`).join(', ')}`, c: o.status === 'pending' ? '#F5A524' : o.status === 'rejected' ? '#D93F3F' : '#0E7A5A' })),
+    ...s.payments.map(p => ({ at: p.created_at, title: `Payment · ${p.name}`, sub: `${rs(p.amount)} by ${p.method}${p.tip ? `, ${rs(p.tip)} tip` : ''}${p.status === 'pending' ? ' · cash to collect' : ''}`, c: '#F5A524' })),
+  ].sort((a, b) => a.at.localeCompare(b.at));
+  return <>
+    <div className="drawerbg" onClick={onClose} />
+    <aside className="drawer" role="dialog" aria-label={`Table ${t.number}`}>
+      <div className="row" style={{ padding: '18px 22px', borderBottom: '1px solid var(--line2)', gap: 14 }}><TBadge n={t.number} c="#0E7A5A" s={52} /><span className="col grow" style={{ gap: 2 }}><h2 className="h2">Table {t.number}{s.label ? ` · ${s.label}` : ''}</h2><span className="sm mut">{t.seats} seats · {s.party} guests · seated {clock(s.openedAt)}{s.openedBy ? ` by ${s.openedBy}` : ''} · {since(now, s.openedAt)}</span></span><button className="ibtn" onClick={onClose} aria-label="Close"><Icon n="close" s={18} /></button></div>
+      <div className="col grow" style={{ overflow: 'auto', padding: '16px 22px', gap: 16 }}>
+        <div className="row" style={{ gap: 12, alignItems: 'stretch' }}>
+          <div className="col grow" style={{ borderRadius: 16, background: 'var(--k)', color: '#fff', padding: '14px 16px', gap: 4 }}><span className="xs" style={{ color: '#B9BEC7' }}>Table code</span><span className="hf" style={{ fontSize: 32, fontWeight: 800, letterSpacing: 8 }}>{s.code}</span></div>
+          <div className="col" style={{ width: 150, borderRadius: 16, background: s.locked ? 'var(--rl)' : 'var(--sl)', padding: '14px 16px', gap: 4 }}><span className="xs" style={{ color: s.locked ? 'var(--rt)' : 'var(--st)' }}>{s.locked ? 'Joining locked' : 'Wrong code tries'}</span><span className="hf" style={{ fontSize: 28, fontWeight: 800, color: s.locked ? 'var(--rd)' : 'var(--st)' }}>{s.failed} <span style={{ fontSize: 14, fontWeight: 600 }}>of 5</span></span></div>
+        </div>
+        {s.locked && <button className="btn dark full" onClick={() => act({ action: 'unlock', sessionId: s.id }, 'Table unlocked')}>Unlock joining</button>}
+        <div className="col" style={{ gap: 0 }}><div className="row between"><b>Guests at this table</b><span className="sm mut">{s.guests.length} phone{s.guests.length === 1 ? '' : 's'} joined</span></div>
+          {!s.guests.length && <span className="sm mut" style={{ padding: '8px 0' }}>No phones yet. Give them the code above.</span>}
+          {s.guests.map(g => <div key={g.id} className="row" style={{ padding: '8px 0' }}><Av name={g.name} color={g.color} /><span className="col grow" style={{ gap: 0 }}><b className="sm">{g.name}</b><span className="xs mut">{g.paid ? `paid ${rs(g.paid)}` : 'not paid yet'}</span></span><button className="btn danger sm" style={{ height: 34 }} onClick={() => act({ action: 'kick', guestId: g.id }, `${g.name} removed`)}>Remove</button></div>)}</div>
+        <div className="col" style={{ gap: 0 }}><b style={{ marginBottom: 10 }}>Timeline</b>
+          {!events.length && <span className="sm mut">Nothing ordered yet.</span>}
+          {events.map((e, i) => <div key={i} className="tl"><span className="dotc"><i style={{ background: e.c }} />{i < events.length - 1 && <b />}</span><span className="col grow" style={{ gap: 2, paddingBottom: 12 }}><span className="row between"><b className="sm">{e.title}</b><span className="xs mut">{clock(e.at)}</span></span><span className="sm mut">{e.sub}</span></span></div>)}</div>
+        <div className="box col" style={{ gap: 6 }}><div className="kv"><span>Bill total</span><b>{rs(s.total)}</b></div><div className="kv"><span>Paid so far</span><span>{rs(s.paid)}{s.tips ? ` + ${rs(s.tips)} tip` : ''}</span></div><div className="kv"><span>Left to pay</span><b style={{ color: left > 0 ? 'var(--sd)' : 'var(--g)' }}>{left > 0 ? rs(left) : 'Nothing'}</b></div></div>
+        {closeArm && <div className="note r col" style={{ alignItems: 'stretch' }}><b>Close Table {t.number}?</b><span className="sm">{left > 0 ? `${rs(left)} is still unpaid. It stays in Reports as due.` : 'Guests’ phones will stop working for this table.'}</span><div className="row" style={{ gap: 8 }}><button className="btn ghost sm grow" onClick={() => setCloseArm(false)}>Keep open</button><button className="btn red sm grow" onClick={async () => { await act({ action: 'close', sessionId: s.id }, `Table ${t.number} closed`); onClose(); }}>Close table</button></div></div>}
       </div>
-      <div className="floor"><div className="row between wrapr"><h3 style={{ fontSize: 17 }}>Floor map</h3><div className="legend">{Object.entries(STATE).filter(([k]) => k !== 'ordering').map(([k, [l, c]]) => <span key={k} className="row" style={{ gap: 5 }}><span className="dot" style={{ background: c }} />{l}</span>)}</div></div>
-        <div className="map">{d.tables.map(t => { const [l, c] = STATE[t.state] || STATE.free; return <button key={t.id} className={`tb ${selT?.id === t.id ? 'sel' : ''}`} style={{ borderColor: c }} aria-pressed={selT?.id === t.id} onClick={() => { setSel(t.id); setCloseArm(null); }}><b>{t.number}</b><span style={{ fontSize: 12, color: c }}>{l}</span><span style={{ fontSize: 11, color: 'var(--dkm)' }}>{t.session ? `${t.session.guests.length}/${t.session.party} on app` : `${t.seats} seats`}</span></button>; })}</div>
-        {selT && (!selT.session ? (
-          <div className="panel"><div className="row between"><b style={{ fontSize: 18 }}>Table {selT.number}</b><span className="dm">Free · {selT.seats} seats</span></div>
-            <div className="row between wrapr"><div className="step"><span className="dm">Guests</span><button onClick={() => setParty(Math.max(1, party - 1))} aria-label="Fewer guests">−</button><b style={{ fontSize: 18, minWidth: 22, textAlign: 'center' }}>{party}</b><button onClick={() => setParty(Math.min(30, party + 1))} aria-label="More guests">+</button></div>
-              <button className="dbtn pri" onClick={() => act({ action: 'seat', tableId: selT.id, party }, `Table ${selT.number} is open. Tell the guests the code.`)}>Seat guests</button></div>
-            <span className="dm">Seating the table opens it for ordering and makes a new table code.</span></div>
-        ) : (() => { const s = selT.session; const [l, c] = STATE[selT.state] || STATE.free; return (
-          <div className="panel"><div className="row between wrapr"><b style={{ fontSize: 18 }}>Table {selT.number} · <span style={{ color: c }}>{l}</span></b><span className="dm">Seated {ago(s.openedAt)}</span></div>
-            <div className="row between wrapr" style={{ gap: 12, background: 'var(--dk)', borderRadius: 14, padding: '12px 14px' }}><div className="col" style={{ gap: 2 }}><span className="dlbl">Table code · tell your guests</span><span className="bigcode">{s.code}</span></div><button className="dbtn ln" onClick={() => act({ action: 'newCode', sessionId: s.id }, 'New code made. Guests already joined stay in.')}>New code</button></div>
-            {s.locked ? <div className="row between" style={{ background: '#4A1E18', borderRadius: 12, padding: '10px 12px' }}><span style={{ color: '#F3C9BF', fontSize: 13 }}>Joining is locked after {s.failed} wrong codes.</span><button className="dbtn lt" onClick={() => act({ action: 'unlock', sessionId: s.id })}>Unlock</button></div> : s.failed > 0 && <span className="dm">{s.failed} wrong code attempt{s.failed > 1 ? 's' : ''} so far.</span>}
-            <div className="col" style={{ gap: 6 }}><span className="dlbl">On the app ({s.guests.length} of {s.party})</span>{s.guests.length ? s.guests.map(g => <div key={g.id} className="row between"><span className="row" style={{ gap: 8 }}><span className="av" style={{ background: g.color, borderColor: 'var(--dk2)' }}>{(g.name[0] || '?').toUpperCase()}</span>{g.name}</span><button className="dbtn ln" style={{ height: 34 }} onClick={() => act({ action: 'kick', guestId: g.id })}>Remove</button></div>) : <span className="dm">Nobody has joined yet.</span>}
-              {s.guests.length > s.party && <span style={{ color: 'var(--acc2)', fontSize: 13 }}>More phones than guests seated. Check the table.</span>}</div>
-            <div className="row between"><span className="dm">Bill {rs(s.total)} · paid {rs(s.paid)}</span><span style={{ fontWeight: 700 }}>{s.total - s.paid > 0 ? `${rs(s.total - s.paid)} left` : s.total ? 'Fully paid' : ''}</span></div>
-            <div className="row wrapr">{closeArm === s.id ? <><span style={{ color: 'var(--acc2)', fontSize: 13, flex: 1 }}>{s.total - s.paid > 0 ? `${rs(s.total - s.paid)} is still unpaid. ` : ''}Close the table?</span><button className="dbtn ln" onClick={() => setCloseArm(null)}>Cancel</button><button className="dbtn pri" onClick={() => { setCloseArm(null); act({ action: 'close', sessionId: s.id }, `Table ${selT.number} closed. Its old code no longer works.`); }}>Yes, close</button></>
-              : <button className="dbtn lt" onClick={() => setCloseArm(s.id)}>Close table</button>}</div></div>); })())}
-      </div></>)}
-    </div></div>{toast.node}</section>;
+      <div className="row" style={{ padding: '14px 22px 18px', borderTop: '1px solid var(--line2)', gap: 10 }}>
+        <button className="btn ghost md grow" onClick={() => act({ action: 'newCode', sessionId: s.id }, 'New code made. The old one stops working.')}><Icon n="refresh" s={18} />New code</button>
+        <button className="btn soft md grow" disabled={left <= 0} onClick={() => act({ action: 'cashFull', sessionId: s.id }, 'Marked as paid in cash')}>Paid in cash</button>
+        <button className="btn dark md grow" onClick={() => setCloseArm(true)}>Close table</button>
+      </div>
+    </aside>
+  </>;
+}
+
+function SeatModal({ t, onClose, onSeat }: { t: TableView; onClose: () => void; onSeat: (party: number, label: string, confirmAll: boolean) => void }) {
+  const [party, setParty] = useState(Math.min(2, t.seats)), [label, setLabel] = useState(''), [all, setAll] = useState(false), [busy, setBusy] = useState(false);
+  return <Modal label={`Seat guests at Table ${t.number}`} onClose={onClose}>
+    <div className="col" style={{ gap: 4 }}><h2 className="h2">Seat guests at Table {t.number}</h2><span className="sm mut">Opens the table and makes a new 4-digit code for their phones</span></div>
+    <div className="col" style={{ gap: 8 }}><b className="sm">How many people?</b><div className="row" style={{ gap: 14 }}><button className="btn ghost" style={{ width: 56, height: 56, fontSize: 26, padding: 0 }} onClick={() => setParty(Math.max(1, party - 1))} aria-label="Fewer">−</button><span className="hf" style={{ width: 54, textAlign: 'center', fontSize: 34, fontWeight: 800 }}>{party}</span><button className="btn pri" style={{ width: 56, height: 56, fontSize: 26, padding: 0 }} onClick={() => setParty(Math.min(30, party + 1))} aria-label="More">+</button><span className="sm mut">Table has {t.seats} seats</span></div></div>
+    <label className="field"><b className="sm">Name for the table <span className="mut" style={{ fontWeight: 500 }}>(optional)</span></b><input className="in" maxLength={30} placeholder="e.g. Mehta family" value={label} onChange={e => setLabel(e.target.value)} /></label>
+    <div className="row" style={{ padding: '12px 14px', borderRadius: 14, border: '1.5px solid var(--line)' }}><span className="col grow" style={{ gap: 2 }}><b className="sm">Check every order before the kitchen</b><span className="xs mut">Good for large groups or first-time guests</span></span><Toggle on={all} onChange={setAll} label="Check every order" /></div>
+    <div className="row" style={{ gap: 10 }}><button className="btn ghost" style={{ width: 120 }} onClick={onClose}>Cancel</button><button className="btn pri grow" disabled={busy} onClick={async () => { setBusy(true); await onSeat(party, label.trim(), all); setBusy(false); }}>{busy ? 'Opening…' : 'Seat and show code'}</button></div>
+  </Modal>;
+}
+
+function Stock({ slug, d, reload }: { slug: string; d: Data; reload: () => Promise<void> }) {
+  const { act, toast } = useAct(slug, reload);
+  const [cat, setCat] = useState('All'), [q, setQ] = useState('');
+  const cats = [...new Set(d.stock.map(s => s.category))].sort((a, b) => (CATEGORY_ORDER.indexOf(a) + 99) % 99 - (CATEGORY_ORDER.indexOf(b) + 99) % 99);
+  const out = d.stock.filter(s => s.sold_out);
+  const list = d.stock.filter(s => (cat === 'All' || (cat === 'Sold out' ? s.sold_out : s.category === cat)) && (!q || s.name.toLowerCase().includes(q.toLowerCase())));
+  return <div className="col" style={{ padding: '22px 24px', gap: 16, maxWidth: 1100 }}>
+    <div className="row wrap" style={{ gap: 14 }}><span className="col grow" style={{ gap: 2 }}><h1 className="h1">Menu stock</h1><span className="sm mut">Turn a dish off and guests see “Sold out” straight away</span></span>
+      <label className="row" style={{ width: 300, height: 48, borderRadius: 12, border: '1.5px solid var(--line)', background: '#fff', padding: '0 14px', gap: 10 }}><Icon n="search" s={18} c="#5F6672" /><input type="search" placeholder="Find a dish" value={q} onChange={e => setQ(e.target.value)} style={{ border: 0, outline: 0, flex: 1, background: 'transparent', fontSize: 15 }} aria-label="Find a dish" /></label></div>
+    <div className="row wrap" style={{ gap: 8 }}>{['All', ...(out.length ? ['Sold out'] : []), ...cats].map(c => <button key={c} className={`chip dark ${cat === c ? 'on' : ''}`} onClick={() => setCat(c)}>{c}{c === 'All' ? ` ${d.stock.length}` : c === 'Sold out' ? ` ${out.length}` : ''}</button>)}</div>
+    {out.length > 0 && <div className="note r" style={{ alignItems: 'center' }}><Icon n="alert" s={18} c="#D93F3F" /><span><b>{out.length} dish{out.length > 1 ? 'es are' : ' is'} sold out:</b> {out.map(o => o.name).join(', ')}. Turn {out.length > 1 ? 'them' : 'it'} back on when ready.</span></div>}
+    <div className="card" style={{ padding: 0, overflow: 'hidden' }}><table className="table"><thead><tr><th style={{ width: 28 }} /><th>Dish</th><th className="hide-s">Category</th><th className="hide-s">Station</th><th>Price</th><th>Status</th><th style={{ width: 70 }}>On</th></tr></thead>
+      <tbody>{list.map(s => <tr key={s.id} style={{ background: s.sold_out ? '#FCFCFD' : '#fff' }}><td><Veg veg={s.veg} /></td><td><b style={{ color: s.sold_out ? 'var(--mut)' : 'var(--ink)' }}>{s.name}</b></td><td className="mut hide-s">{s.category}</td><td className="mut hide-s">{stationName(s.station)}</td><td>{rs(s.price)}</td><td><b style={{ color: s.sold_out ? 'var(--rd)' : 'var(--gd)', fontSize: 13 }}>{s.sold_out ? 'Sold out' : 'Available'}</b></td>
+        <td><Toggle on={!s.sold_out} label={`${s.name} available`} onChange={on => act({ action: 'stock', itemId: s.id, soldOut: !on }, on ? `${s.name} is back on` : `${s.name} marked sold out`)} /></td></tr>)}
+        {!list.length && <tr><td colSpan={7} className="mut">No dishes match.</td></tr>}</tbody></table></div>
+    {toast.node}
+  </div>;
 }

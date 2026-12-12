@@ -1,6 +1,7 @@
 'use client';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ROLES, type Role } from '@/lib/shared';
+import { Icon, Spinner } from './ui';
 
 /* ---------- API calls (static site → Supabase Edge Function) ---------- */
 declare const __API_BASE__: string, __SUPABASE_URL__: string, __SUPABASE_ANON__: string;
@@ -81,12 +82,12 @@ export function useToast() {
   const [msg, setMsg] = useState('');
   const t = useRef<ReturnType<typeof setTimeout> | null>(null);
   const show = useCallback((m: string) => { setMsg(m); if (t.current) clearTimeout(t.current); t.current = setTimeout(() => setMsg(''), 2800); }, []);
-  const node = msg ? <div className="toast" role="status">{msg}</div> : null;
+  const node = msg ? <div className="toast" role="status" aria-live="polite">{msg}</div> : null;
   return { show, node };
 }
 
 /* ---------- staff login + header ---------- */
-export function PinLogin({ slug, title, note, onDone }: { slug: string; title: string; note?: string; onDone: () => void }) {
+export function PinLogin({ slug, name, note, onDone }: { slug: string; name: string; note?: string; onDone: () => void }) {
   const [pin, setPin] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
@@ -94,45 +95,58 @@ export function PinLogin({ slug, title, note, onDone }: { slug: string; title: s
     if (p.length < 4 || busy) return;
     setBusy(true); setErr('');
     try { await api(`/api/r/${slug}/auth`, { pin: p }); setPin(''); onDone(); }
-    catch (e) { setErr(e instanceof Error ? e.message : 'Could not log in.'); setPin(''); }
+    catch (e) { setErr(e instanceof Error ? e.message : 'Could not sign in.'); setPin(''); }
     finally { setBusy(false); }
   }, [slug, onDone, busy]);
-  const press = (k: string) => { setErr(''); setPin(p => k === 'C' ? '' : k === '⌫' ? p.slice(0, -1) : p.length < 6 ? p + k : p); };
+  const press = (k: string) => { setErr(''); setPin(p => k === 'C' ? '' : k === 'del' ? p.slice(0, -1) : p.length < 6 ? p + k : p); };
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (/^\d$/.test(e.key)) press(e.key); else if (e.key === 'Backspace') press('⌫'); else if (e.key === 'Enter') submit(pin); };
+    const onKey = (e: KeyboardEvent) => { if (/^\d$/.test(e.key)) press(e.key); else if (e.key === 'Backspace') press('del'); else if (e.key === 'Enter') submit(pin); };
     window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey);
   }, [pin, submit]);
+  useEffect(() => { if (pin.length === 4 && !busy) { const t = setTimeout(() => submit(pin), 250); return () => clearTimeout(t); } }, [pin, busy, submit]);
+  const role = (n: string, w: string) => <div className="row" style={{ gap: 12 }}><span style={{ width: 36, height: 36, borderRadius: 10, background: '#0A5E45', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><Icon n="user" s={18} c="#fff" /></span><span className="col" style={{ gap: 1 }}><b>{n}</b><span className="sm" style={{ color: '#CDEBDF' }}>{w}</span></span></div>;
   return (
-    <div className="login"><div className="lbox">
-      <h1 style={{ fontSize: 22 }}>{title}</h1>
-      <span className="dm">{note || 'Enter your PIN.'} Guests don&apos;t need to log in: they scan the QR code on their table.</span>
-      <div className="pinshow" aria-label={`${pin.length} digits entered`}>{[0, 1, 2, 3, 4, 5].map(i => <span key={i} className={i < pin.length ? 'f' : ''} />)}</div>
-      {err && <span className="err" style={{ color: '#F3C9BF', textAlign: 'center' }} role="alert">{err}</span>}
-      <div className="keypad">{['1', '2', '3', '4', '5', '6', '7', '8', '9', 'C', '0', '⌫'].map(k => <button key={k} onClick={() => press(k)} aria-label={k === '⌫' ? 'Delete' : k === 'C' ? 'Clear' : k}>{k}</button>)}</div>
-      <button className="dbtn pri" disabled={pin.length < 4 || busy} onClick={() => submit(pin)}>{busy ? 'Checking…' : 'Log in'}</button>
-    </div></div>
+    <div className="auth">
+      <div className="side">
+        <a href={`?r=${slug}`} className="hf" style={{ fontSize: 22, fontWeight: 800, color: '#fff', textDecoration: 'none' }}>{name}</a>
+        <div className="col" style={{ gap: 10 }}><h1 className="hf" style={{ fontSize: 32, lineHeight: '38px', fontWeight: 800 }}>Staff sign in</h1><p style={{ color: '#CDEBDF', lineHeight: '24px' }}>Each person has their own PIN. Your PIN opens the right screen for your job.</p></div>
+        <div className="col hide-s" style={{ gap: 16 }}>{role('Waiter', 'Floor map, calls, seating guests')}{role('Kitchen', 'Kitchen display, order tickets')}{role('Owner / manager', 'Reports, menu, tables, staff')}</div>
+        <span className="sm hide-s" style={{ marginTop: 'auto', color: '#CDEBDF' }}>This device stays signed in for 12 hours or until you sign out.</span>
+      </div>
+      <div className="main"><div className="pad">
+        <div className="col center" style={{ gap: 6 }}><h2 className="h1">Enter your PIN</h2><span className="mut">{note || "Ask the owner if you don't have one"}</span></div>
+        <div className="pindots" aria-label={`${pin.length} digits entered`}>{[0, 1, 2, 3].map(i => <span key={i} className={i < pin.length ? 'f' : ''} />)}{pin.length > 4 && [4, 5].slice(0, pin.length - 4).map(i => <span key={i} className="f" />)}</div>
+        <div className="pkeys">{['1', '2', '3', '4', '5', '6', '7', '8', '9', 'C', '0', 'del'].map(k => <button key={k} className={k === 'C' || k === 'del' ? 't' : ''} onClick={() => press(k)} aria-label={k === 'del' ? 'Delete' : k === 'C' ? 'Clear' : k} disabled={busy}>{k === 'del' ? <Icon n="del" s={26} c="#5F6672" /> : k === 'C' ? 'Clear' : k}</button>)}</div>
+        {err && <div className="note r" role="alert" style={{ width: '100%' }}><Icon n="alert" s={16} c="#D93F3F" />{err}</div>}
+        {busy && <span className="mut sm">Checking…</span>}
+        <span className="hint center">Guests don&apos;t sign in. They scan the QR code on their table.</span>
+      </div></div>
+    </div>
   );
 }
 
-const VIEWS: [string, string, Role[]][] = [['owner', 'Owner', ['manager']], ['staff', 'Staff', ['waiter', 'manager']], ['kitchen', 'Kitchen', ['kitchen', 'manager']]];
-export function StaffShell({ slug, me, name, current, children }: { slug: string; me: { name: string; role: Role }; name: string; current: string; children: ReactNode }) {
+const VIEWS: [string, string, Role[]][] = [['staff', 'Floor', ['waiter', 'manager']], ['stock', 'Menu stock', ['waiter', 'manager']], ['kitchen', 'Kitchen', ['kitchen', 'manager']], ['owner', 'Owner', ['manager']]];
+export async function signOut(slug: string) { await api(`/api/r/${slug}/auth`, undefined, 'DELETE').catch(() => null); location.href = `?r=${slug}&v=staff`; }
+export function StaffTop({ slug, me, name, current }: { slug: string; me: { name: string; role: Role }; name: string; current: string }) {
   const views = VIEWS.filter(v => v[2].includes(me.role));
-  const logout = async () => { await api(`/api/r/${slug}/auth`, undefined, 'DELETE').catch(() => null); location.reload(); };
-  return (<>
-    <header className="top">
-      <div className="brand"><b>{name}</b><span className="badge hide-s">Restaurant OS</span></div>
-      {views.length > 1 && <nav className="seg" aria-label="Screens">{views.map(([k, l]) => <a key={k} href={`?r=${slug}&v=${k}`} className={current === k ? 'on' : ''} style={{ height: 36, padding: '0 14px', borderRadius: 9, display: 'inline-flex', alignItems: 'center', textDecoration: 'none', color: current === k ? '#2E1F17' : '#F6EEDF', background: current === k ? '#F6EEDF' : 'none', fontWeight: current === k ? 700 : 500 }}>{l}</a>)}</nav>}
-      <div className="who"><span>{me.name} · {ROLES[me.role]}</span><button onClick={logout}>Log out</button></div>
+  return (
+    <header className="stop">
+      <span className="brand">{name}</span>
+      <nav aria-label="Screens">{views.map(([k, l]) => <a key={k} href={`?r=${slug}&v=${k}`} className={current === k ? 'on' : ''}>{l}</a>)}</nav>
+      <span className="live hide-s" style={{ marginLeft: 'auto' }}><i />Live</span>
+      <span className="b sm nowrap hide-s">{me.name} · {ROLES[me.role]}</span>
+      <button className="btn ghost sm" style={{ marginLeft: 0 }} onClick={() => signOut(slug)}>Sign out</button>
     </header>
-    <div className="solo">{children}</div>
-  </>);
+  );
 }
 
 /* Wraps a staff screen: shows the PIN pad until the API accepts this person. */
-export function StaffGate<T extends { me: { name: string; role: Role }; restaurant: { name: string }; topics?: string[] }>({ slug, url, title, current, children, poll }: { slug: string; url: string; title: string; current: string; poll?: number; children: (d: T, reload: () => Promise<void>) => ReactNode }) {
+export function StaffGate<T extends { me: { name: string; role: Role }; restaurant: { name: string }; topics?: string[] }>({ slug, url, poll, children }: { slug: string; url: string; poll?: number; children: (d: T, reload: () => Promise<void>) => ReactNode }) {
   const { data, error, reload } = useLive<T>(url, poll);
-  if (error && (error.status === 401 || error.status === 403)) return <><header className="top"><div className="brand"><b>Restaurant OS</b></div></header><PinLogin slug={slug} title={title} note={error.status === 403 ? 'Your role cannot open this screen. Enter a PIN that can.' : undefined} onDone={reload} /></>;
-  if (error && error.status === 404) return <div className="login"><div className="lbox"><b>Restaurant not found</b></div></div>;
-  if (!data) return <div className="login"><div className="lbox"><b>{error ? error.message : 'Loading…'}</b></div></div>;
-  return <StaffShell slug={slug} me={data.me} name={data.restaurant.name} current={current}>{children(data, reload)}</StaffShell>;
+  const [name, setName] = useState('');
+  useEffect(() => { if (error && (error.status === 401 || error.status === 403) && !name) api<{ restaurant: { name: string } }>(`/api/r/${slug}/auth`, undefined, 'GET').then(r => setName(r.restaurant.name)).catch(() => setName('Restaurant')); }, [error, slug, name]);
+  if (error && (error.status === 401 || error.status === 403)) return <PinLogin slug={slug} name={name || ' '} note={error.status === 403 ? 'Your job can’t open this screen. Enter a PIN that can.' : undefined} onDone={reload} />;
+  if (error && error.status === 404) return <div className="loading"><b>Restaurant not found</b><span>Check the link and try again.</span></div>;
+  if (!data) return <Spinner text={error ? error.message : undefined} />;
+  return <>{children(data, reload)}</>;
 }

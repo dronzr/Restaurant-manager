@@ -12,9 +12,10 @@ export function GET(req: NextRequest, ctx: Ctx) {
     const { slug } = await ctx.params;
     const r = await getRestaurant(slug);
     const c = await readToken<StaffClaims>(req.cookies.get(staffCookie(slug))?.value);
-    if (!c || c.rid !== r.id) return ok({ staff: null, restaurant: { name: r.name } });
+    const pub = { name: r.name, tagline: r.tagline, address: r.address };
+    if (!c || c.rid !== r.id) return ok({ staff: null, restaurant: pub });
     const s = must(await db().from('staff').select('id, name, role, active').eq('id', c.stid).maybeSingle()) as { id: string; name: string; role: Role; active: boolean } | null;
-    return ok({ staff: s && s.active ? { id: s.id, name: s.name, role: s.role } : null, restaurant: { name: r.name } });
+    return ok({ staff: s && s.active ? { id: s.id, name: s.name, role: s.role } : null, restaurant: pub });
   });
 }
 

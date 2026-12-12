@@ -17,6 +17,8 @@ await esbuild.build({ ...common, entryPoints: [path.join(root, 'edge/index.ts')]
     'crypto': { path: 'node:crypto', external: true }, 'zod': { path: 'npm:zod@3.25.76', external: true },
   })], external: ['node:*', 'npm:*'] });
 await esbuild.build({ ...common, entryPoints: [path.join(root, 'web/main.tsx')], outfile: path.join(root, 'out/site/app.js'), platform: 'browser', minify: true, jsx: 'automatic', nodePaths: ['/opt/npm-tools/node_modules'],
-  define: { 'process.env.NODE_ENV': '"production"', __API_BASE__: JSON.stringify(SUPA + '/functions/v1/api'), __SUPABASE_URL__: JSON.stringify(SUPA), __SUPABASE_ANON__: JSON.stringify(ANON), __DEFAULT_SLUG__: '"zaika"' },
+  define: { 'process.env.NODE_ENV': '"production"', __API_BASE__: JSON.stringify(SUPA + '/functions/v1/api'), __SUPABASE_URL__: JSON.stringify(SUPA), __SUPABASE_ANON__: JSON.stringify(ANON), __DEFAULT_SLUG__: '"sudamakuti"' },
   plugins: [atResolver], external: ['https://*'] });
+import fs from 'node:fs';
+fs.copyFileSync(path.join(root, 'src/app/globals.css'), path.join(root, 'out/site/app.css'));
 console.log('built');
