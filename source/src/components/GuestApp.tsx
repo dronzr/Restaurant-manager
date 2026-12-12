@@ -216,7 +216,7 @@ export default function GuestApp({ slug, table, k }: { slug: string; table: numb
     const b = data.bill!;
     body = <div className="pbody" style={{ paddingTop: 36 }}>
       <div className="col center" style={{ gap: 8 }}><span style={{ width: 76, height: 76, borderRadius: '50%', background: 'var(--g)', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 0 0 10px #E7F4EF', animation: 'pop .4s' }}><Icon n="check" s={38} c="#fff" w={3} /></span>
-        <span className="mut" style={{ marginTop: 12 }}>{lastPay.method === 'Cash' ? 'A waiter is coming to collect' : 'Payment successful'}</span><span className="hf" style={{ fontSize: 36, fontWeight: 800 }}>{rs(lastPay.amount + lastPay.tip)}</span></div>
+        <span className="mut" style={{ marginTop: 12 }}>{lastPay.method === 'Cash' ? 'A waiter is coming to collect' : 'Waiting for staff to confirm'}</span><span className="hf" style={{ fontSize: 36, fontWeight: 800 }}>{rs(lastPay.amount + lastPay.tip)}</span></div>
       <div className="box col" style={{ gap: 10 }}>
         <div className="kv"><span>Your items</span><span>{rs(lastPay.amount)}</span></div>
         {lastPay.tip > 0 && <div className="kv"><span>Tip for the staff</span><span>{rs(lastPay.tip)}</span></div>}
@@ -224,7 +224,7 @@ export default function GuestApp({ slug, table, k }: { slug: string; table: numb
         <div className="kv"><span>Table · time</span><span>Table {data.table?.number} · {clock(lastPay.at)}</span></div>
         <div className="kv dash"><span>Still to pay at this table</span><b>{b.remaining > 0 ? rs(b.remaining) : 'Nothing, all paid'}</b></div>
       </div>
-      {lastPay.method !== 'Cash' && <span className="xs mut center">Show this screen to staff if they ask.</span>}
+      {lastPay.method !== 'Cash' && <span className="xs mut center">Please pay at the counter. Staff will confirm once they see the money.</span>}
       <div className="col" style={{ marginTop: 'auto', gap: 10 }}><button className="btn pri lg full" onClick={() => setStep('review')}>Rate your meal</button><button className="btn ghost full" onClick={() => setStep('status')}>Back to the table</button></div>
     </div>;
   } else if (joined && step === 'review') {
@@ -362,7 +362,7 @@ function PayScreen({ b, me, table, R, pendingOrders, busy, err, onBack, onPay, o
           <div className="col" style={{ gap: 8 }}><b className="sm">Add a tip for the staff</b><div className="row" style={{ gap: 8 }}>{([0, 5, 10, 15] as const).map(t => <button key={t} className={`opt ${tip === t ? 'right' : ''}`} style={{ justifyContent: 'center', minHeight: 48, fontWeight: tip === t ? 700 : 500 }} onClick={() => setTip(t)}>{t ? `${t}%` : 'None'}</button>)}</div></div>
           <div className="col" style={{ gap: 8 }}><b className="sm">Pay with</b><div className="card" style={{ padding: '4px 16px' }}>{PAY_METHODS.map((pm, i) => <button key={pm} className="row" style={{ width: '100%', padding: '14px 0', borderTop: i ? '1px solid var(--line2)' : 0 }} onClick={() => setMethod(pm)} aria-pressed={method === pm}>
             <span style={{ width: 20, height: 20, borderRadius: '50%', border: method === pm ? '6px solid var(--g)' : '2px solid #C9CDD4', boxSizing: 'border-box' }} /><b className="grow" style={{ textAlign: 'left' }}>{pm}</b><span className="xs mut">{pm === 'UPI' ? 'GPay, PhonePe, Paytm' : pm === 'Cash' ? 'A waiter will come' : 'Debit or credit'}</span></button>)}</div></div>
-          {method !== 'Cash' && <span className="xs mut">Online payment isn&apos;t connected yet, so this marks your share as paid. Please pay at the counter.</span>}
+          {method !== 'Cash' && <span className="xs mut">Online payment isn&apos;t connected yet. Pay at the counter, and staff will confirm your share.</span>}
           {err && <div className="note r" role="alert">{err}</div>}</>}
     </div>
     {b.items.length > 0 && b.remaining > 0 && <div className="pfoot"><div className="row between xs mut"><span>Your share {rs(amount)}{tipAmt ? ` + tip ${rs(tipAmt)}` : ''}</span><span>{others.length && amount < b.remaining ? `${others.slice(0, 2).join(', ')} pay${others.length === 1 ? 's' : ''} the rest` : ''}</span></div>

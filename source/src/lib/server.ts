@@ -31,8 +31,9 @@ export function db(): SupabaseClient {
   return _db;
 }
 // Unwraps a Supabase result or throws a 500.
+// Database details go to the server log only, never to the browser.
 export function must<T>(res: { data: T | null; error: { message: string } | null }): T {
-  if (res.error) throw new ApiError(500, 'db_error', res.error.message);
+  if (res.error) { console.error('db_error', res.error.message); throw new ApiError(500, 'db_error', 'Something went wrong. Please try again.'); }
   return res.data as T;
 }
 
@@ -43,6 +44,8 @@ export class ApiError extends Error {
 export function handle(fn: () => Promise<NextResponse>): Promise<NextResponse> {
   return fn().catch((e: unknown) => {
     if (e instanceof ApiError) return NextResponse.json({ error: e.code, message: e.message }, { status: e.status });
+    // a request body that doesn't match the expected shape is the caller's mistake, not a server fault
+    if (e && typeof e === 'object' && (e as { name?: string }).name === 'ZodError') return NextResponse.json({ error: 'bad_request', message: 'That request was not understood.' }, { status: 400 });
     console.error(e);
     return NextResponse.json({ error: 'server_error', message: 'Something went wrong.' }, { status: 500 });
   });
@@ -87,13 +90,15 @@ export async function getRestaurant(slug: string): Promise<Restaurant> {
   return r as Restaurant;
 }
 
-export type StaffClaims = { typ: 'staff'; stid: string; rid: string; role: Role; name: string };
+export type StaffClaims = { typ: 'staff'; stid: string; rid: string; role: Role; name: string; iat?: number };
 export async function requireStaff(req: NextRequest, r: Restaurant, roles: Role[]): Promise<StaffClaims> {
   const c = await readToken<StaffClaims>(req.cookies.get(staffCookie(r.slug))?.value);
   if (!c || c.typ !== 'staff' || c.rid !== r.id) throw new ApiError(401, 'login_required', 'Please log in.');
   // re-check the database so removing a staff member takes effect immediately
-  const s = must(await db().from('staff').select('id, role, active, name').eq('id', c.stid).maybeSingle()) as { role: Role; active: boolean; name: string } | null;
+  const s = must(await db().from('staff').select('id, role, active, name, tokens_valid_after').eq('id', c.stid).maybeSingle()) as { role: Role; active: boolean; name: string; tokens_valid_after: string | null } | null;
   if (!s || !s.active) throw new ApiError(401, 'login_required', 'Please log in.');
+  // a PIN change signs the person out everywhere: tokens issued before it no longer count
+  if (s.tokens_valid_after && (c.iat || 0) * 1000 < Date.parse(s.tokens_valid_after)) throw new ApiError(401, 'login_required', 'Please log in again.');
   if (!roles.includes(s.role)) throw new ApiError(403, 'forbidden', 'Your role cannot open this screen.');
   return { ...c, role: s.role, name: s.name };
 }
@@ -119,7 +124,7 @@ export async function countAttempts(rid: string, kind: string, since: Date, filt
   if (filter.device_id !== undefined) q = q.eq('device_id', filter.device_id);
   if (filter.session_id !== undefined) q = q.eq('session_id', filter.session_id);
   const { count, error } = await q;
-  if (error) throw new ApiError(500, 'db_error', error.message);
+  if (error) { console.error('db_error', error.message); throw new ApiError(500, 'db_error', 'Something went wrong. Please try again.'); }
   return count || 0;
 }
 

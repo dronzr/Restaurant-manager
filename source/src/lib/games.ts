@@ -2,7 +2,7 @@
 // The server keeps answers, timers and scores so nobody can fake a win from their phone.
 import { randomInt } from 'crypto';
 import { ApiError, db, must, notify, topics, type Restaurant } from './server';
-import { DUEL, QUIZ, QUIZ_ROUND, TEAM_NAMES, answerPoints, istMidnight, tttWinner } from './shared';
+import { DUEL, LIMITS, QUIZ, QUIZ_ROUND, TEAM_NAMES, answerPoints, istMidnight, tttWinner } from './shared';
 
 const now = () => Date.now();
 function pick<T>(arr: T[], n: number): T[] {
@@ -40,6 +40,9 @@ export async function myRun(gid: string): Promise<Run | null> {
 }
 export async function quizStart(r: Restaurant, sid: string, gid: string) {
   if (!r.games_on || !r.games.includes('quiz')) throw new ApiError(403, 'games_off', 'The quiz is switched off right now.');
+  const since = new Date(now() - 30 * 60000).toISOString();
+  const recent = must(await db().from('quiz_runs').select('id').eq('guest_id', gid).gte('created_at', since).limit(LIMITS.quizStartsPerGuest30m)) as unknown[];
+  if (recent.length >= LIMITS.quizStartsPerGuest30m) throw new ApiError(429, 'quiz_rest', 'That is a lot of quizzes! Take a short break and try again soon.');
   const qs = pick([...QUIZ.keys()], QUIZ_ROUND.questions);
   const run = must(await db().from('quiz_runs').insert({ restaurant_id: r.id, session_id: sid, guest_id: gid, questions: qs, shown_at: new Date(now() + 600).toISOString() }).select('*').single()) as Run;
   return runView(run);

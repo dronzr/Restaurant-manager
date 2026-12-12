@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
-import { ApiError, db, env, getRestaurant, guestUrl, handle, must, notify, ok, qrToken, requireStaff, topics, type Restaurant } from '@/lib/server';
+import { ApiError, db, env, getRestaurant, guestUrl, handle, must, notify, ok, qrToken, requireStaff, setCookie, signToken, staffCookie, topics, type Restaurant } from '@/lib/server';
 import { billOf, menuFor, ordersFor, paymentsFor } from '@/lib/queries';
 import { ALLERGENS, STATIONS, type Role } from '@/lib/shared';
 import { scoreboard } from '@/lib/games';
@@ -139,14 +139,22 @@ export function POST(req: NextRequest, ctx: Ctx) {
       }
       case 'setPin': {
         if (await pinInUse(r.id, b.pin, b.id)) throw new ApiError(409, 'pin_taken', 'Someone already uses that PIN. Pick another.');
-        must(await db().from('staff').update({ pin_hash: await bcrypt.hash(b.pin, 10) }).eq('id', b.id).eq('restaurant_id', r.id));
+        // A new PIN signs that person out on every phone. Whole seconds, so a token issued right after still counts.
+        const cutoff = new Date(Math.floor(Date.now() / 1000) * 1000).toISOString();
+        must(await db().from('staff').update({ pin_hash: await bcrypt.hash(b.pin, 10), tokens_valid_after: cutoff }).eq('id', b.id).eq('restaurant_id', r.id));
+        if (b.id === me.stid) {
+          // keep the manager who changed their own PIN signed in on this phone
+          const res = ok();
+          setCookie(res, staffCookie(slug), await signToken({ typ: 'staff', stid: me.stid, rid: r.id, role: me.role, name: me.name }, 12 * 3600), 12 * 3600);
+          return res;
+        }
         break;
       }
       case 'removeStaff': {
         if (b.id === me.stid) throw new ApiError(400, 'self', 'You cannot remove yourself.');
         const target = must(await db().from('staff').select('role').eq('id', b.id).eq('restaurant_id', r.id).maybeSingle()) as { role: Role } | null;
         if (!target) throw new ApiError(404, 'not_found');
-        must(await db().from('staff').update({ active: false }).eq('id', b.id));
+        must(await db().from('staff').update({ active: false, tokens_valid_after: new Date().toISOString() }).eq('id', b.id).eq('restaurant_id', r.id));
         break;
       }
       case 'settings': {

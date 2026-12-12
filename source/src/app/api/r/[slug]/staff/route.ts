@@ -64,6 +64,7 @@ const Body = z.discriminatedUnion('action', [
   z.object({ action: z.literal('callDone'), callId: z.string().uuid() }),
   z.object({ action: z.literal('dismiss'), alertId: z.string().uuid() }),
   z.object({ action: z.literal('cashOk'), paymentId: z.string().uuid() }),
+  z.object({ action: z.literal('payNo'), paymentId: z.string().uuid() }),
   z.object({ action: z.literal('stock'), itemId: z.string().uuid(), soldOut: z.boolean() }),
 ]);
 
@@ -130,7 +131,13 @@ export function POST(req: NextRequest, ctx: Ctx) {
       }
       case 'dismiss': must(await db().from('alerts').update({ dismissed_at: now }).eq('id', b.alertId).eq('restaurant_id', r.id)); break;
       case 'cashOk': {
-        const p = must(await db().from('payments').update({ status: 'paid', collected_by: me.name }).eq('id', b.paymentId).eq('restaurant_id', r.id).select('session_id').maybeSingle()) as { session_id: string } | null;
+        const p = must(await db().from('payments').update({ status: 'paid', collected_by: me.name }).eq('id', b.paymentId).eq('restaurant_id', r.id).eq('status', 'pending').select('session_id').maybeSingle()) as { session_id: string } | null;
+        if (p) sessionTopics.push(p.session_id);
+        break;
+      }
+      case 'payNo': {
+        // the money never arrived: drop the claim so it leaves the bill and the guest can pay again
+        const p = must(await db().from('payments').delete().eq('id', b.paymentId).eq('restaurant_id', r.id).eq('status', 'pending').select('session_id').maybeSingle()) as { session_id: string } | null;
         if (p) sessionTopics.push(p.session_id);
         break;
       }

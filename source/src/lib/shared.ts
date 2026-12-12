@@ -87,6 +87,9 @@ export const LIMITS = {
   codeTriesPerTable: 5, // wrong codes on one table session before joining locks
   codeTriesPerIp15m: 12, // wrong codes from one network in 15 minutes, any table
   pinTriesPerIp15m: 10, // wrong staff PINs from one network in 15 minutes
+  pinTriesPerRestaurant15m: 30, // wrong staff PINs for the whole restaurant in 15 minutes, any network
+  pendingOrdersPerSession: 6, // orders waiting for staff at one table before new ones are refused
+  quizStartsPerGuest30m: 20, // solo quiz rounds one guest can start in 30 minutes
 };
 
 export const rs = (n: number) => '₹' + Math.round(n || 0).toLocaleString('en-IN');

@@ -18,6 +18,18 @@ export function POST(req: NextRequest) {
     if (!env.setupToken || want.length !== got.length || !timingSafeEqual(want, got)) throw new ApiError(403, 'bad_token', 'The setup token is not right.');
     const exists = must(await db().from('restaurants').select('id').eq('slug', b.slug).maybeSingle());
     if (exists) throw new ApiError(409, 'slug_taken', 'That web address is already used.');
+    // The token works once: take it out of the database before creating anything, so a copied link can't make a second restaurant.
+    const took = must(await db().rpc('rm_take_setup_token', { p_token: b.token })) as boolean;
+    if (!took) throw new ApiError(403, 'bad_token', 'This setup link has already been used.');
+    try { return await create(b); } catch (e) {
+      await db().from('app_config').upsert({ key: 'setup_token', value: b.token }); // put it back so setup can be retried
+      throw e;
+    }
+  });
+}
+
+async function create(b: z.infer<typeof Body>) {
+  {
     const r = must(await db().from('restaurants').insert({ name: b.name, slug: b.slug, tagline: b.tagline || 'Dine-in', address: b.address || '', prize: 'Free Gulab Jamun' }).select('id').single()) as { id: string };
     must(await db().from('staff').insert({ restaurant_id: r.id, name: b.managerName, role: 'manager', pin_hash: await bcrypt.hash(b.pin, 10) }));
     must(await db().from('dining_tables').insert(Array.from({ length: b.tables }, (_, i) => ({ restaurant_id: r.id, number: i + 1, seats: 4, qr_token: qrToken() }))));
@@ -27,5 +39,5 @@ export function POST(req: NextRequest) {
       if (deal) must(await db().from('restaurants').update({ deal_on: true, deal_item_id: deal.id, deal_price: SAMPLE_DEAL.price }).eq('id', r.id));
     }
     return ok({ ok: true, slug: b.slug });
-  });
+  }
 }

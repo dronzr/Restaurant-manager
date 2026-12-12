@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { timingSafeEqual } from 'crypto';
 import { z } from 'zod';
 import {
-  ApiError, DEVICE_COOKIE, clientIp, countAttempts, db, deviceId, getRestaurant, guestCookie, handle, must, notify, ok,
+  ApiError, DEVICE_COOKIE, clientIp, db, deviceId, getRestaurant, guestCookie, handle, must, notify, ok,
   readGuest, setCookie, signToken, topics, type Restaurant,
 } from '@/lib/server';
 import { billOf, menuFor, ordersFor, paymentsFor } from '@/lib/queries';
@@ -125,6 +125,8 @@ export function POST(req: NextRequest, ctx: Ctx) {
     switch (action) {
       case 'order': {
         const b = OrderBody.parse(body);
+        const waiting = must(await db().from('orders').select('id').eq('session_id', sid).eq('status', 'pending').limit(LIMITS.pendingOrdersPerSession)) as unknown[];
+        if (waiting.length >= LIMITS.pendingOrdersPerSession) throw new ApiError(429, 'too_many_waiting', 'Your table has several orders waiting for the staff. Please wait for them to be confirmed.');
         const ids = [...new Set(b.items.map(i => i.id))];
         const rows = must(await db().from('menu_items').select('id, name, price_full, price_half, station, sold_out, hidden, deal_eligible').eq('restaurant_id', r.id).is('deleted_at', null).in('id', ids)) as { id: string; name: string; price_full: number; price_half: number | null; station: string; sold_out: boolean; hidden: boolean; deal_eligible: boolean }[];
         const byId = new Map(rows.map(m => [m.id, m]));
@@ -164,6 +166,8 @@ export function POST(req: NextRequest, ctx: Ctx) {
       case 'pay': {
         const b = PayBody.parse(body);
         if (!PAY_METHODS.includes(b.method)) throw new ApiError(400, 'bad_method');
+        const waitingPay = must(await db().from('payments').select('id').eq('session_id', sid).eq('guest_id', gid).eq('status', 'pending').limit(1)) as unknown[];
+        if (waitingPay.length) throw new ApiError(409, 'payment_waiting', 'Your last payment is still waiting for staff to confirm it.');
         const orders = await ordersFor([sid]);
         const bill = billOf(orders);
         const pays = await paymentsFor([sid]);
@@ -176,13 +180,16 @@ export function POST(req: NextRequest, ctx: Ctx) {
         const amount = Math.max(0, Math.min(remaining, Math.round(base)));
         if (amount <= 0) throw new ApiError(400, 'nothing_to_pay', 'There is nothing to pay for this split.');
         const tip = Math.round(amount * b.tipPct / 100);
-        // PAYMENT GATEWAY: create a Razorpay/Stripe order here and confirm it by webhook before marking it paid.
-        must(await db().from('payments').insert({ restaurant_id: r.id, session_id: sid, guest_id: gid, amount, tip, method: b.method, status: b.method === 'Cash' ? 'pending' : 'paid' }));
+        // No payment gateway yet, so every payment waits for staff to confirm they received it.
+        // PAYMENT GATEWAY: create a Razorpay/Stripe order here and mark it paid only from the gateway's signed webhook.
+        must(await db().from('payments').insert({ restaurant_id: r.id, session_id: sid, guest_id: gid, amount, tip, method: b.method, status: 'pending' }));
         await notify(topics.staff(r.id), topics.session(sid));
         return ok({ ok: true, amount, tip, method: b.method });
       }
       case 'review': {
         const b = ReviewBody.parse(body);
+        const before = must(await db().from('reviews').select('id').eq('session_id', sid).eq('guest_id', gid).limit(1)) as unknown[];
+        if (before.length) throw new ApiError(409, 'already_reviewed', 'Thanks, we already have your review.');
         const tags = b.tags.filter(t => REVIEW_TAGS.includes(t));
         must(await db().from('reviews').insert({ restaurant_id: r.id, session_id: sid, guest_id: gid, stars: b.stars, tags, comment: b.comment.trim(), dish_votes: b.dishes || {} }));
         if (b.stars <= 3) {
@@ -206,23 +213,20 @@ async function join(req: NextRequest, r: Restaurant, b: z.infer<typeof JoinBody>
   const s = await openSession(t.id);
   if (!s) throw new ApiError(409, 'not_open', 'This table is not open yet. Your waiter opens it when they seat you.');
   if (s.locked) throw new ApiError(423, 'locked', 'Joining this table is paused. Please ask your waiter.');
-  const since = new Date(Date.now() - 15 * 60000);
-  if (await countAttempts(r.id, 'join', since, { ip }) >= LIMITS.codeTriesPerIp15m) throw new ApiError(429, 'slow_down', 'Too many wrong codes from this network. Please ask your waiter.');
-  const devFails = await countAttempts(r.id, 'join', new Date(0), { device_id: dev.id, session_id: s.id });
-  if (devFails >= LIMITS.codeTriesPerDevice) throw new ApiError(429, 'device_blocked', 'Too many wrong codes on this phone. Please ask your waiter.');
-
-  if (!sameText(s.join_code, b.code)) {
-    await db().from('attempts').insert({ restaurant_id: r.id, kind: 'join', ip, device_id: dev.id, session_id: s.id, success: false });
-    const failed = s.failed_attempts + 1, locked = failed >= LIMITS.codeTriesPerTable;
-    await db().from('table_sessions').update({ failed_attempts: failed, locked }).eq('id', s.id);
-    if (locked) await db().from('alerts').insert({ restaurant_id: r.id, table_id: t.id, kind: 'security', message: `${failed} wrong table codes were tried on Table ${t.number}. Joining is locked until staff unlock it.` });
+  // One guess at a time per table, checked and counted inside the database, so a burst of guesses can't get past the limits.
+  const a = must(await db().rpc('rm_join_attempt', { p_session: s.id, p_code: b.code, p_ip: ip, p_device: dev.id, p_max_device: LIMITS.codeTriesPerDevice, p_max_table: LIMITS.codeTriesPerTable, p_max_ip: LIMITS.codeTriesPerIp15m })) as { result: string; failed?: number; locked?: boolean; left?: number };
+  if (a.result === 'not_open') throw new ApiError(409, 'not_open', 'This table is not open yet. Your waiter opens it when they seat you.');
+  if (a.result === 'locked') throw new ApiError(423, 'locked', 'Joining this table is paused. Please ask your waiter.');
+  if (a.result === 'ip_limit') throw new ApiError(429, 'slow_down', 'Too many wrong codes from this network. Please ask your waiter.');
+  if (a.result === 'device_limit') throw new ApiError(429, 'device_blocked', 'Too many wrong codes on this phone. Please ask your waiter.');
+  if (a.result === 'wrong') {
+    if (a.locked) await db().from('alerts').insert({ restaurant_id: r.id, table_id: t.id, kind: 'security', message: `${a.failed} wrong table codes were tried on Table ${t.number}. Joining is locked until staff unlock it.` });
     await notify(topics.staff(r.id));
-    const left = LIMITS.codeTriesPerDevice - devFails - 1;
+    const left = a.left || 0;
     const res = NextResponse.json({ error: 'wrong_code', message: left > 0 ? `That code is not right. ${left} ${left === 1 ? 'try' : 'tries'} left on this phone.` : 'Too many wrong codes on this phone. Please ask your waiter.', triesLeft: Math.max(0, left) }, { status: 400 });
     if (dev.isNew) setCookie(res, DEVICE_COOKIE, dev.id, 60 * 60 * 24 * 365);
     return res;
   }
-  await db().from('attempts').insert({ restaurant_id: r.id, kind: 'join', ip, device_id: dev.id, session_id: s.id, success: true });
   const color = GUEST_COLORS[Math.floor(Math.random() * GUEST_COLORS.length)];
   const gRow = must(await db().from('guests').insert({ restaurant_id: r.id, session_id: s.id, name: b.name, color, device_id: dev.id }).select('id').single()) as { id: string };
   const token = await signToken({ typ: 'guest', gid: gRow.id, sid: s.id, rid: r.id, tid: t.id }, 8 * 3600);
