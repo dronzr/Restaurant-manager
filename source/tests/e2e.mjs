@@ -426,18 +426,23 @@ await test('payment keys: a manager must type their own PIN again, and every cha
   expect((await owner.post(`${R}/owner`, { action: 'secret', key: 'receipt_from', value: 'Sudama Kuti <receipts@example.test>', pin: '482915' })).status === 200, 'right PIN refused');
   expect(Number(sql(`select count(*) from alerts where kind='security'`)) >= before + 2, 'no alert for the wrong PIN and the change');
 });
+const g6 = dev();
 await test('a guest who taps Pay online again after paying is not asked to pay twice, and the money is recorded', async () => {
-  const o1 = await g4b.post(`${R}/guest`, { action: 'payOnline', split: 'custom', custom: 10, tipPct: 0 });
+  const s = await waiter.post(`${R}/staff`, { action: 'seat', tableId: T(6).id, party: 1 });
+  expect((await g6.post(`${R}/guest`, { action: 'join', table: 6, k: T(6).k, code: s.body.code, name: 'Arjun' })).status === 200, 'join');
+  const ord = await g6.post(`${R}/guest`, { action: 'order', items: [{ id: item('Dal Tadka').id, portion: 'full', qty: 3, spice: '', note: '', deal: false }] });
+  expect((await waiter.post(`${R}/staff`, { action: 'confirm', orderId: ord.body.orderId })).status === 200, 'confirm');
+  const o1 = await g6.post(`${R}/guest`, { action: 'payOnline', split: 'custom', custom: 10, tipPct: 0 });
   expect(o1.status === 200, 'first order ' + JSON.stringify(o1.body));
   // the guest paid in Razorpay, but the phone lost signal before the app heard back
   gatewayPayments[o1.body.orderId] = [{ id: 'pay_lost1', status: 'captured' }];
-  const o2 = await g4b.post(`${R}/guest`, { action: 'payOnline', split: 'custom', custom: 10, tipPct: 0 });
+  const o2 = await g6.post(`${R}/guest`, { action: 'payOnline', split: 'custom', custom: 10, tipPct: 0 });
   expect(o2.status === 409 && o2.body.error === 'already_paid', 'second try: ' + JSON.stringify(o2.body));
   expect(sql(`select status||':'||gateway_ref from payments where gateway_order='${o1.body.orderId}'`) === 'paid:pay_lost1', 'earlier payment not recorded');
 });
 await test('an unfinished online payment is kept, so a late Razorpay webhook still settles it', async () => {
-  const o1 = await g4b.post(`${R}/guest`, { action: 'payOnline', split: 'custom', custom: 10, tipPct: 0 });
-  const o2 = await g4b.post(`${R}/guest`, { action: 'payOnline', split: 'custom', custom: 10, tipPct: 0 });
+  const o1 = await g6.post(`${R}/guest`, { action: 'payOnline', split: 'custom', custom: 10, tipPct: 0 });
+  const o2 = await g6.post(`${R}/guest`, { action: 'payOnline', split: 'custom', custom: 10, tipPct: 0 });
   expect(o1.status === 200 && o2.status === 200 && o1.body.orderId !== o2.body.orderId, 'retry ' + JSON.stringify(o2.body));
   expect(sql(`select status from payments where gateway_order='${o1.body.orderId}'`) === 'pending', 'earlier order row was deleted');
   const body = JSON.stringify({ event: 'payment.captured', payload: { payment: { entity: { id: 'pay_late1', order_id: o1.body.orderId, status: 'captured' } } } });
@@ -484,9 +489,9 @@ await test('"Paid in full" spends reward points and leaves unfinished online pay
   expect((await waiter.post(`${R}/staff`, { action: 'confirm', orderId: o.body.orderId })).status === 200, 'confirm');
   expect((await g5.post(`${R}/guest`, { action: 'member', phone: '9000000077' })).status === 200, 'member');
   sql(`update members set points = 230 where phone='9000000077'`);
-  expect((await g5.post(`${R}/guest`, { action: 'redeem' })).status === 200, 'redeem');
   const on = await g5.post(`${R}/guest`, { action: 'payOnline', split: 'custom', custom: 30, tipPct: 0 });
   expect(on.status === 200, 'online ' + JSON.stringify(on.body));
+  expect((await g5.post(`${R}/guest`, { action: 'redeem' })).status === 200, 'redeem');
   expect((await waiter.post(`${R}/staff`, { action: 'cashFull', sessionId: s.body.sessionId })).status === 200, 'cashFull');
   expect(sql(`select status from payments where gateway_order='${on.body.orderId}'`) === 'pending', 'unfinished online payment was marked paid');
   expect(sql(`select status from payments where session_id='${s.body.sessionId}' and method='Reward'`) === 'paid', 'reward not settled');
