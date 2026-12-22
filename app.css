@@ -241,3 +241,30 @@ select.in{padding-right:10px}
 .pkeys button.t{border:0;background:transparent;font-size:15px;font-family:var(--bf);color:var(--mut);font-weight:600}
 @media (max-width:820px){.auth{flex-direction:column}.auth .side{width:auto;padding:24px 20px;gap:12px}.auth .side .hide-s{display:none}}
 @media print{.noprint{display:none!important}.owner .onav{display:none}.qrcard{break-inside:avoid;border:1px solid #999}body{background:#fff}}
+
+/* ---------- Restaurant Manager additions ---------- */
+.page{max-width:1180px;margin:0 auto;padding:24px 24px 48px;width:100%}
+.orow{border-top:1px solid var(--line2)}.orow:first-child{border-top:0}
+.orow[data-open=true]{background:#FAFBFC}
+.ohead{width:100%;padding:14px 18px;gap:14px}
+.ohead:hover{background:#FAFBFC}
+.obody{padding:4px 18px 16px 72px}
+@media (max-width:640px){.page{padding:16px 14px 40px}.obody{padding-left:18px}}
+/* waiting display (TV) */
+.tv{min-height:100dvh;background:var(--k);color:#fff;display:flex;flex-direction:column;padding:28px 36px;gap:22px;font-size:18px}
+.tv .tvh{display:flex;align-items:center;gap:18px}
+.tv .tvcols{display:grid;grid-template-columns:1fr 1fr 360px;gap:22px;flex:1;min-height:0}
+.tv .col2{background:var(--k2);border-radius:22px;padding:22px;display:flex;flex-direction:column;gap:14px;overflow:hidden}
+.tv .tick{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;align-content:start}
+.tv .tk{border-radius:16px;padding:14px 16px;background:var(--k3);display:flex;flex-direction:column;gap:2px}
+.tv .tk b{font-family:var(--hf);font-size:34px;line-height:1.05}
+.tv .tk.r{background:var(--g);animation:pulse 2s ease-in-out infinite}
+.tv .board{display:flex;flex-direction:column;gap:10px}
+.tv .brow{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:12px;background:var(--k3)}
+@keyframes pulse{50%{box-shadow:0 0 0 8px rgba(14,122,90,.25)}}
+@media (max-width:1000px){.tv .tvcols{grid-template-columns:1fr}.tv{padding:18px}}
+/* receipts print on plain paper */
+@media print{.receipt{border:0!important;box-shadow:none!important}.ph .pfoot{display:none}}
+.pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:14px}
+/* staff header on phones: the screens scroll sideways instead of overlapping */
+@media (max-width:640px){.stop .brand{display:none}.stop nav{overflow-x:auto;flex:1;scrollbar-width:none}.stop nav::-webkit-scrollbar{display:none}.stop nav a{flex-shrink:0}}
