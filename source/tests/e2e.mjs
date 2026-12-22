@@ -4,7 +4,8 @@ import { freshDb, psql } from './dbutil.mjs';
 const DBN = process.env.DBNAME || 'rm_e2e';
 process.env.TEST_DATABASE_URL = freshDb(DBN);
 process.env.SUPABASE_URL = 'http://127.0.0.1:9'; process.env.SUPABASE_SERVICE_ROLE_KEY = 'svc';
-const { start, pings } = await import('./server.mjs');
+const { start, pings, emails, gatewayOrders } = await import('./server.mjs');
+const { createHmac } = await import('node:crypto');
 const { Device } = await import('./client.mjs');
 const PORT = 8790 + Math.floor(Math.random() * 100);
 const srv = await start(PORT);
@@ -330,6 +331,125 @@ await test('owner report counts only confirmed money', async () => {
   expect(r.body.report.sales === paid, `sales ${r.body.report.sales} paid ${paid} pending ${pend}`);
 });
 
+// ---------- Restaurant Manager: GST, rewards, online payment, receipts, all orders, waiting display ----------
+const g4a = dev(), g4b = dev();
+let s4, bill4;
+await test('owner sets GST (added on top) and the guest bill shows it', async () => {
+  const bad = await owner.post(`${R}/owner`, { action: 'billing', gstin: 'NOTAGSTIN', gst_rate: 5, gst_included: false, receipt_note: 'Thanks!', phone: '' });
+  expect(bad.status === 400, `bad GSTIN accepted: ${bad.status}`);
+  expect((await owner.post(`${R}/owner`, { action: 'billing', gstin: '23ABCDE1234F1Z5', gst_rate: 5, gst_included: false, receipt_note: 'Thanks for visiting!', phone: '07792 000000' })).status === 200, 'billing');
+  const s = await waiter.post(`${R}/staff`, { action: 'seat', tableId: T(4).id, party: 2 });
+  s4 = s.body;
+  expect((await g4a.post(`${R}/guest`, { action: 'join', table: 4, k: T(4).k, code: s4.code, name: 'Neha' })).status === 200, 'join a');
+  expect((await g4b.post(`${R}/guest`, { action: 'join', table: 4, k: T(4).k, code: s4.code, name: 'Kabir' })).status === 200, 'join b');
+  const o = await g4a.post(`${R}/guest`, { action: 'order', items: [{ id: item('Dal Tadka').id, portion: 'full', qty: 2, spice: '', note: '', deal: false }, { id: item('Kadai Paneer').id, portion: 'full', qty: 1, spice: '', note: '', deal: false }] });
+  expect(o.status === 200, 'order');
+  expect((await waiter.post(`${R}/staff`, { action: 'confirm', orderId: o.body.orderId })).status === 200, 'confirm');
+  const g = await g4a.get(`${R}/guest?table=4`);
+  bill4 = g.body.bill;
+  const items = item('Dal Tadka').price_full * 2 + item('Kadai Paneer').price_full;
+  expect(bill4.gst && bill4.gst.rate === 5 && bill4.total === Math.round(items * 1.05) && bill4.gst.subtotal === items, JSON.stringify(bill4.gst) + ' total ' + bill4.total);
+  expect(Math.abs(bill4.gst.cgst + bill4.gst.sgst - bill4.gst.tax) < 0.02, 'CGST + SGST should equal GST');
+});
+await test('orders get numbers the staff can call out', async () => {
+  const n = sql(`select string_agg(number::text, ',' order by number) from orders where number is not null`);
+  const nums = n.split(',').map(Number);
+  expect(nums.length >= 2 && new Set(nums).size === nums.length && nums[0] === 1, n);
+});
+await test('a guest saves a phone number and earns points once staff confirm the payment', async () => {
+  const bad = await g4a.post(`${R}/guest`, { action: 'member', phone: '12345' });
+  expect(bad.status === 400, `bad phone: ${bad.status}`);
+  const m = await g4a.post(`${R}/guest`, { action: 'member', phone: '9876543210' });
+  expect(m.status === 200 && m.body.member.points === 0 && m.body.member.phone.endsWith('3210') && !m.body.member.phone.includes('98765'), JSON.stringify(m.body));
+  expect((await g4a.post(`${R}/guest`, { action: 'member', phone: '9000000001' })).status === 409, 'second number allowed');
+  const p = await g4a.post(`${R}/guest`, { action: 'pay', split: 'custom', custom: 250, tipPct: 0, method: 'Cash' });
+  expect(p.status === 200, JSON.stringify(p.body));
+  const fl = await waiter.get(`${R}/staff`);
+  const c = fl.body.cash.find(x => x.table === 4);
+  expect((await waiter.post(`${R}/staff`, { action: 'cashOk', paymentId: c.id })).status === 200, 'confirm');
+  expect(sql(`select points from members where phone='9876543210'`) === '25', 'points ' + sql(`select points from members where phone='9876543210'`));
+  // confirming twice can't double the points
+  await waiter.post(`${R}/staff`, { action: 'cashOk', paymentId: c.id });
+  expect(sql(`select points from members where phone='9876543210'`) === '25', 'points doubled');
+});
+await test('rewards: not enough points is refused; with enough, staff confirm the discount and points are spent', async () => {
+  const no = await g4a.post(`${R}/guest`, { action: 'redeem' });
+  expect(no.status === 409, `redeem with 25 points: ${no.status}`);
+  sql(`update members set points = 230 where phone='9876543210'`);
+  const yes = await g4a.post(`${R}/guest`, { action: 'redeem' });
+  expect(yes.status === 200 && yes.body.amount === 50, JSON.stringify(yes.body));
+  expect((await g4a.post(`${R}/guest`, { action: 'redeem' })).status === 409, 'second reward stacked');
+  const fl = await waiter.get(`${R}/staff`);
+  const c = fl.body.cash.find(x => x.table === 4 && x.method === 'Reward');
+  expect(c && c.phone && c.phone.endsWith('3210'), 'staff should see the reward with the last digits of the phone');
+  expect((await waiter.post(`${R}/staff`, { action: 'cashOk', paymentId: c.id })).status === 200, 'confirm reward');
+  expect(sql(`select points from members where phone='9876543210'`) === '30', 'points after reward ' + sql(`select points from members where phone='9876543210'`));
+});
+await test('payment keys are write-only: the owner can set them but never read them back', async () => {
+  expect((await owner.post(`${R}/owner`, { action: 'secret', key: 'razorpay_key_id', value: 'not-a-key' })).status === 400, 'bad key id accepted');
+  expect((await waiter.post(`${R}/owner`, { action: 'secret', key: 'razorpay_key_id', value: 'rzp_test_ABCDEFGH12' })).status === 403, 'waiter set a key');
+  for (const [key, value] of [['razorpay_key_id', 'rzp_test_ABCDEFGH12'], ['razorpay_key_secret', 'test-secret-xyz'], ['razorpay_webhook_secret', 'hook-secret-123'], ['resend_api_key', 're_test_key'], ['receipt_from', 'Sudama Kuti <receipts@example.test>']])
+    expect((await owner.post(`${R}/owner`, { action: 'secret', key, value })).status === 200, 'set ' + key);
+  const st = await owner.get(`${R}/owner?section=settings`);
+  const text = JSON.stringify(st.body);
+  expect(st.body.keys.razorpay && st.body.keys.email && !text.includes('test-secret-xyz') && !text.includes('hook-secret-123') && !text.includes('re_test_key'), 'settings leaked a secret: ' + JSON.stringify(st.body.keys));
+  const g = await g4b.get(`${R}/guest?table=4`);
+  expect(g.body.online === true && g.body.emailReceipts === true && !JSON.stringify(g.body).includes('test-secret'), 'guest flags');
+});
+await test('online payment: only a correctly signed confirmation marks it paid', async () => {
+  const o = await g4b.post(`${R}/guest`, { action: 'payOnline', split: 'custom', custom: 100, tipPct: 10 });
+  expect(o.status === 200 && o.body.orderId === gatewayOrders.at(-1).id && gatewayOrders.at(-1).amount === 11000, JSON.stringify(o.body));
+  // an unfinished online payment is not in the staff's list and doesn't count toward the bill
+  const fl = await waiter.get(`${R}/staff`);
+  expect(!fl.body.cash.some(x => x.method === 'Online'), 'unfinished online payment shown to staff');
+  const forged = await g4b.post(`${R}/guest`, { action: 'payVerify', orderId: o.body.orderId, paymentId: 'pay_fake123', signature: 'a'.repeat(64) });
+  expect(forged.status === 400, `forged signature: ${forged.status}`);
+  const sig = createHmac('sha256', 'test-secret-xyz').update(`${o.body.orderId}|pay_real123`).digest('hex');
+  expect((await g4a.post(`${R}/guest`, { action: 'payVerify', orderId: o.body.orderId, paymentId: 'pay_real123', signature: sig })).status === 404, 'another guest confirmed it');
+  expect((await g4b.post(`${R}/guest`, { action: 'payVerify', orderId: o.body.orderId, paymentId: 'pay_real123', signature: sig })).status === 200, 'verify');
+  expect(sql(`select status||':'||gateway_ref from payments where gateway_order='${o.body.orderId}'`) === 'paid:pay_real123', 'not paid');
+});
+await test('Razorpay webhook: ignored without the right signature, settles the payment with it', async () => {
+  const o = await g4b.post(`${R}/guest`, { action: 'payOnline', split: 'custom', custom: 20, tipPct: 0 });
+  const body = JSON.stringify({ event: 'payment.captured', payload: { payment: { entity: { id: 'pay_hook1', order_id: o.body.orderId, status: 'captured' } } } });
+  const hook = sig => fetch(`${BASE}/razorpay/sudamakuti`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-razorpay-signature': sig }, body });
+  await hook('0'.repeat(64));
+  expect(sql(`select status from payments where gateway_order='${o.body.orderId}'`) === 'pending', 'paid with a bad signature');
+  await hook(createHmac('sha256', 'hook-secret-123').update(body).digest('hex'));
+  expect(sql(`select status from payments where gateway_order='${o.body.orderId}'`) === 'paid', 'webhook did not settle it');
+});
+await test('receipt: guest sees a GST receipt and can email it twice at most', async () => {
+  const r = await g4a.post(`${R}/guest`, { action: 'receipt' });
+  expect(r.status === 200 && r.body.receipt.restaurant.gstin === '23ABCDE1234F1Z5' && r.body.receipt.items.length === 2 && r.body.receipt.gst.rate === 5, JSON.stringify(r.body).slice(0, 300));
+  expect((await g4a.post(`${R}/guest`, { action: 'emailReceipt', email: 'not-an-email' })).status === 400, 'bad email');
+  expect((await g4a.post(`${R}/guest`, { action: 'emailReceipt', email: 'neha@example.test' })).status === 200, 'email 1');
+  expect((await g4a.post(`${R}/guest`, { action: 'emailReceipt', email: 'neha@example.test' })).status === 200, 'email 2');
+  expect((await g4a.post(`${R}/guest`, { action: 'emailReceipt', email: 'neha@example.test' })).status === 429, 'email 3 allowed');
+  const last = emails.at(-1);
+  expect(last.to[0] === 'neha@example.test' && last.html.includes('GSTIN 23ABCDE1234F1Z5') && last.from === 'Sudama Kuti <receipts@example.test>', 'email content');
+  expect(!last.html.includes('<script'), 'receipt html');
+});
+await test('all orders: staff see every order with its number and stage; guests cannot', async () => {
+  const r = await waiter.get(`${R}/orders`);
+  expect(r.status === 200 && r.body.orders.length >= 2 && r.body.orders.every(o => o.number && o.table && o.stage), JSON.stringify(r.body).slice(0, 300));
+  expect((await g4a.get(`${R}/orders`)).status === 401, 'guest opened all orders');
+  expect((await owner.get(`${R}/orders?range=week`)).status === 200, 'owner range');
+});
+await test('waiting display: public, shows table and order numbers but no names or prices', async () => {
+  const d = await dev().get(`${R}/display`);
+  const text = JSON.stringify(d.body);
+  expect(d.status === 200 && Array.isArray(d.body.orders) && d.body.orders.every(o => o.table && o.number), text.slice(0, 300));
+  expect(!text.includes('Neha') && !text.includes('Kabir') && !text.includes('Aman') && !text.includes('price') && !text.includes(s4.code), 'display leaks names, prices or the table code');
+  expect((await owner.post(`${R}/owner`, { action: 'display', display_on: false })).status === 200, 'turn off');
+  expect((await dev().get(`${R}/display`)).status === 403, 'display still on');
+  await owner.post(`${R}/owner`, { action: 'display', display_on: true });
+});
+await test('owner report counts rewards as a discount, not as money in', async () => {
+  const r = await owner.get(`${R}/owner?section=reports&range=today`);
+  const money = Number(sql(`select coalesce(sum(amount),0) from payments where status='paid' and method<>'Reward'`));
+  expect(r.body.report.rewards === 50 && r.body.report.sales === money && r.body.report.gst > 0, JSON.stringify({ rewards: r.body.report.rewards, sales: r.body.report.sales, money, gst: r.body.report.gst }));
+});
+
 // ---------- brute-force races ----------
 await test('a burst of parallel wrong table codes cannot get more than 5 guesses', async () => {
   const s = await waiter.post(`${R}/staff`, { action: 'seat', tableId: T(3).id, party: 2 });
@@ -353,4 +473,4 @@ const failed = results.filter(r => !r[0]);
 console.log(`\n${results.length - failed.length}/${results.length} passed`);
 if (failed.length) console.log('Failed:\n' + failed.map(f => ` - ${f[1]}: ${f[2]}`).join('\n'));
 console.log('live-update pings sent:', pings.length);
-process.exit(0);
+process.exit(failed.length ? 1 : 0);

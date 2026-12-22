@@ -2,10 +2,13 @@
 import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-export const pings = [];
+export const pings = [], emails = [], gatewayOrders = [];
 const realFetch = globalThis.fetch;
 globalThis.fetch = async (url, init) => {
   if (String(url).includes('/realtime/v1/api/broadcast')) { pings.push(...JSON.parse(init.body).messages.map(m => m.topic)); return new Response('{}', { status: 202 }); }
+  // stand-ins for Razorpay and Resend, so no real money or mail moves in tests
+  if (String(url) === 'https://api.razorpay.com/v1/orders') { const b = JSON.parse(init.body); const id = 'order_test' + (gatewayOrders.length + 1); gatewayOrders.push({ id, ...b, auth: init.headers.Authorization }); return Response.json({ id, amount: b.amount, currency: 'INR' }); }
+  if (String(url) === 'https://api.resend.com/emails') { emails.push(JSON.parse(init.body)); return Response.json({ id: 'email_test' }); }
   return realFetch(url, init);
 };
 export async function start(port) {

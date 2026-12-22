@@ -7,11 +7,14 @@ import * as kitchen from '@/app/api/r/[slug]/kitchen/route';
 import * as owner from '@/app/api/r/[slug]/owner/route';
 import * as photo from '@/app/api/r/[slug]/owner/photo/route';
 import * as auth from '@/app/api/r/[slug]/auth/route';
+import * as orders from '@/app/api/r/[slug]/orders/route';
+import * as display from '@/app/api/r/[slug]/display/route';
+import * as razorpay from '@/app/api/razorpay/[slug]/route';
 import * as setup from '@/app/api/setup/route';
 
 declare const Deno: { serve(h: (r: Request) => Promise<Response>): void };
 type Handler = (req: NextRequest, ctx: { params: Promise<{ slug: string }> }) => Promise<Response>;
-const MODS: Record<string, Record<string, Handler | undefined>> = { guest, staff, kitchen, owner, auth } as never;
+const MODS: Record<string, Record<string, Handler | undefined>> = { guest, staff, kitchen, owner, auth, orders, display } as never;
 const CORS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-zaika-tokens',
@@ -41,11 +44,14 @@ Deno.serve(async (raw: Request) => {
   try {
     await loadConfig();
     const path = new URL(raw.url).pathname;
-    const m = path.match(/\/r\/([a-z0-9-]{3,40})\/(guest|staff|kitchen|owner|auth)(\/photo)?\/?$/);
+    const m = path.match(/\/r\/([a-z0-9-]{3,40})\/(guest|staff|kitchen|owner|auth|orders|display)(\/photo)?\/?$/);
+    const pay = path.match(/\/razorpay\/([a-z0-9-]{3,40})\/?$/);
     const req = new NextRequest(raw);
     if (m) {
       const fn = m[3] ? (photo as Record<string, Handler | undefined>)[raw.method] : MODS[m[2]][raw.method];
       res = fn ? await fn(req, { params: Promise.resolve({ slug: m[1] }) }) : NextResponse.json({ error: 'method_not_allowed' }, { status: 405 });
+    } else if (pay && raw.method === 'POST') {
+      res = await (razorpay.POST as unknown as Handler)(req, { params: Promise.resolve({ slug: pay[1] }) });
     } else if (/\/setup\/?$/.test(path) && raw.method === 'POST') {
       res = await (setup.POST as unknown as (r: NextRequest) => Promise<Response>)(req);
     } else if (/\/health\/?$/.test(path)) {

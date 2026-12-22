@@ -1,5 +1,5 @@
 import { db, must } from './server';
-import { catRank, type MenuItem, type Order, type OrderItem } from './shared';
+import { catRank, taxOf, type MenuItem, type Order, type OrderItem } from './shared';
 
 export async function menuFor(rid: string, includeHidden = false): Promise<MenuItem[]> {
   let q = db().from('menu_items').select('id, category, name, description, price_full, price_half, veg, spice, allergens, station, deal_eligible, hidden, sold_out, photo_url, sort, label').eq('restaurant_id', rid).is('deleted_at', null);
@@ -11,21 +11,29 @@ export async function menuFor(rid: string, includeHidden = false): Promise<MenuI
 // Orders with their items and the guest's name, for one or more sessions.
 export async function ordersFor(sessionIds: string[]): Promise<Order[]> {
   if (!sessionIds.length) return [];
-  const orders = must(await db().from('orders').select('id, session_id, guest_id, status, reject_reason, created_at, confirmed_at, guests(name)').in('session_id', sessionIds).order('created_at')) as unknown as (Omit<Order, 'items' | 'guest_name'> & { guests: { name: string } | null })[];
+  const orders = must(await db().from('orders').select('id, number, session_id, guest_id, status, reject_reason, created_at, confirmed_at, guests(name)').in('session_id', sessionIds).order('created_at')) as unknown as (Omit<Order, 'items' | 'guest_name'> & { guests: { name: string } | null })[];
   if (!orders.length) return [];
   const items = must(await db().from('order_items').select('id, order_id, menu_item_id, name, portion, qty, unit_price, spice_pref, note, station, is_deal, status, started_at, ready_at').in('order_id', orders.map(o => o.id))) as OrderItem[];
-  return orders.map(o => ({ id: o.id, session_id: o.session_id, guest_id: o.guest_id, status: o.status, reject_reason: o.reject_reason, created_at: o.created_at, confirmed_at: o.confirmed_at, guest_name: o.guests?.name || 'Guest', items: items.filter(i => i.order_id === o.id) }));
+  return orders.map(o => ({ id: o.id, number: (o as { number?: number }).number ?? null, session_id: o.session_id, guest_id: o.guest_id, status: o.status, reject_reason: o.reject_reason, created_at: o.created_at, confirmed_at: o.confirmed_at, guest_name: o.guests?.name || 'Guest', items: items.filter(i => i.order_id === o.id) }));
 }
 
-export function billOf(orders: Order[]) {
+// The bill counts confirmed orders only. With a tax setting, total is what the guest pays, GST included.
+export function billOf(orders: Order[], tax?: { gst_rate: number; gst_included: boolean }) {
   const items = orders.filter(o => o.status === 'confirmed').flatMap(o => o.items.map(i => ({ ...i, guest_id: o.guest_id, guest_name: o.guest_name })));
-  return { items, total: items.reduce((s, i) => s + i.unit_price * i.qty, 0) };
+  const itemsTotal = items.reduce((s, i) => s + i.unit_price * i.qty, 0);
+  const gst = taxOf(itemsTotal, Number(tax?.gst_rate ?? 0), tax ? tax.gst_included : true);
+  return { items, itemsTotal, gst, total: gst.total };
 }
 
 export async function paymentsFor(sessionIds: string[]) {
-  if (!sessionIds.length) return [] as { id: string; session_id: string; guest_id: string | null; amount: number; tip: number; method: string; status: string; created_at: string }[];
-  return must(await db().from('payments').select('id, session_id, guest_id, amount, tip, method, status, created_at').in('session_id', sessionIds)) as { id: string; session_id: string; guest_id: string | null; amount: number; tip: number; method: string; status: string; created_at: string }[];
+  type Pay = { id: string; session_id: string; guest_id: string | null; amount: number; tip: number; method: string; status: string; created_at: string; member_id: string | null; gateway_order: string | null };
+  if (!sessionIds.length) return [] as Pay[];
+  return must(await db().from('payments').select('id, session_id, guest_id, amount, tip, method, status, created_at, member_id, gateway_order').in('session_id', sessionIds)) as Pay[];
 }
+
+// A payment counts toward the bill once it is confirmed, or while staff are checking it.
+// An online payment the guest started but never finished does not count.
+export const counts = (p: { status: string; gateway_order: string | null }) => p.status === 'paid' || !p.gateway_order;
 
 // Starting menu for a new restaurant (Sudama Kuti Restaurant, pure veg). Prices are starting points for the owner to edit.
 export const SAMPLE_MENU: Omit<MenuItem, 'id' | 'hidden' | 'sold_out' | 'photo_url'>[] = ([

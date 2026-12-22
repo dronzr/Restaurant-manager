@@ -13,6 +13,20 @@ export type Role = keyof typeof ROLES;
 export const CALL_REASONS = ['Water', 'Napkins', 'Cutlery', 'Help with order', 'Bring the bill', 'Something else'];
 export const REVIEW_TAGS = ['Tasty food', 'Quick service', 'Friendly staff', 'Good value', 'Too slow', 'Cold food'];
 export const PAY_METHODS = ['UPI', 'Card', 'Cash'];
+
+/* ---------- GST ---------- */
+// Splits a bill into the amount before tax, GST (half CGST, half SGST) and the total the guest pays.
+// When prices already include GST, the total stays the same and the tax is worked out of it.
+export function taxOf(itemsTotal: number, rate: number, included: boolean) {
+  const r = Math.max(0, rate) / 100;
+  const total = included ? itemsTotal : Math.round(itemsTotal * (1 + r));
+  const subtotal = included ? Math.round(itemsTotal / (1 + r) * 100) / 100 : itemsTotal;
+  const tax = Math.round((total - subtotal) * 100) / 100;
+  return { subtotal, tax, cgst: Math.round(tax * 50) / 100, sgst: Math.round(tax * 50) / 100, total, rate, included };
+}
+export const PHONE_RE = /^[6-9][0-9]{9}$/;
+// Shows only the last four digits of a phone number.
+export const maskPhone = (p: string) => '•••••• ' + p.slice(-4);
 export const GUEST_COLORS = ['#0E7A5A', '#2F6FDB', '#B7791F', '#D93F3F', '#7A4FD6', '#0F8A8A'];
 export const PLATES: [string, string, string][] = [['#E2733F', '#F6D6B8', '#FBEDE0'], ['#6E9A4E', '#DCEACB', '#F2F7EC'], ['#E39A3B', '#F7E0BF', '#FCF1E2'], ['#8A4B2B', '#E8D3C4', '#F6EDE6'], ['#E6C58C', '#F6EBD3', '#FBF6EC'], ['#F2B33D', '#FBE6B8', '#FEF5E0'], ['#C2452A', '#F4D3BF', '#FBEBE2'], ['#B5651D', '#EED9C4', '#F9F0E6']];
 
@@ -90,6 +104,7 @@ export const LIMITS = {
   pinTriesPerRestaurant15m: 30, // wrong staff PINs for the whole restaurant in 15 minutes, any network
   pendingOrdersPerSession: 6, // orders waiting for staff at one table before new ones are refused
   quizStartsPerGuest30m: 20, // solo quiz rounds one guest can start in 30 minutes
+  receiptEmailsPerGuest: 2, // emailed receipts per guest per visit
 };
 
 export const rs = (n: number) => '₹' + Math.round(n || 0).toLocaleString('en-IN');
@@ -120,6 +135,6 @@ export type OrderItem = {
   started_at: string | null; ready_at: string | null; menu_item_id: string | null;
 };
 export type Order = {
-  id: string; session_id: string; guest_id: string; guest_name: string; status: 'pending' | 'confirmed' | 'rejected';
+  id: string; number: number | null; session_id: string; guest_id: string; guest_name: string; status: 'pending' | 'confirmed' | 'rejected';
   reject_reason: string | null; created_at: string; confirmed_at: string | null; items: OrderItem[]; table_number?: number;
 };

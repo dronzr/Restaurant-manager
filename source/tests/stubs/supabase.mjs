@@ -43,6 +43,7 @@ class Builder {
   p(v) { this.params.push(v); return '$' + this.params.length; }
   select(cols = '*', opts = {}) { if (this.op === 'select') { this.cols = cols; this.countOpt = opts.count || null; this.head = !!opts.head; } else { this.returning = true; this.cols = cols; } return this; }
   insert(rows) { this.op = 'insert'; this.rows = Array.isArray(rows) ? rows : [rows]; return this; }
+  upsert(rows, opts = {}) { this.insert(rows); this.upsertOn = opts.onConflict || 'pk'; this.ignoreDup = !!opts.ignoreDuplicates; return this; }
   update(obj) { this.op = 'update'; this.values = obj; return this; }
   delete() { this.op = 'delete'; return this; }
   eq(c, v) { this.where.push(`${qi(c)} = ${this.p(v)}`); return this; }
@@ -104,7 +105,15 @@ class Builder {
       } else if (this.op === 'insert') {
         const keys = [...new Set(this.rows.flatMap(r => Object.keys(r)))];
         const valuesSql = this.rows.map(r => '(' + keys.map(k => r[k] === undefined ? 'default' : this.p(enc(r[k]))).join(', ') + ')').join(', ');
-        sql = `insert into ${t} (${keys.map(qi).join(', ')}) values ${valuesSql} returning *`;
+        let conflict = '';
+        if (this.upsertOn) {
+          const cols = this.upsertOn === 'pk'
+            ? (await getPool().query(`select a.attname from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey) where i.indrelid = $1::regclass and i.indisprimary`, [t])).rows.map(r => r.attname)
+            : this.upsertOn.split(',').map(c => c.trim());
+          const rest = keys.filter(k => !cols.includes(k));
+          conflict = ` on conflict (${cols.map(qi).join(', ')}) ` + (this.ignoreDup || !rest.length ? 'do nothing' : 'do update set ' + rest.map(k => `${qi(k)} = excluded.${qi(k)}`).join(', '));
+        }
+        sql = `insert into ${t} (${keys.map(qi).join(', ')}) values ${valuesSql}${conflict} returning *`;
       } else if (this.op === 'update') {
         const sets = Object.entries(this.values).filter(([, v]) => v !== undefined).map(([k, v]) => `${qi(k)} = ${this.p(enc(v))}`).join(', ');
         sql = `update ${t} a set ${sets}${where} returning *`;

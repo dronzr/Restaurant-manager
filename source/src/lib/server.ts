@@ -82,7 +82,15 @@ export type Restaurant = {
   confirm_every: boolean; deal_on: boolean; deal_item_id: string | null; deal_price: number;
   address: string; games_on: boolean; games: string[]; challenges_on: boolean; prize: string; prize_time: string;
   pause_on_food: boolean; google_review_url: string;
+  gstin: string; gst_rate: number; gst_included: boolean; receipt_note: string; phone: string;
+  rewards_on: boolean; points_per_10: number; reward_points: number; reward_value: number; display_on: boolean;
 };
+// Each restaurant's private keys (payments, email). Server only; never sent to a browser.
+export type SecretKey = 'razorpay_key_id' | 'razorpay_key_secret' | 'razorpay_webhook_secret' | 'resend_api_key' | 'receipt_from';
+export async function secretsOf(rid: string): Promise<Partial<Record<SecretKey, string>>> {
+  const rows = must(await db().from('restaurant_secrets').select('key, value').eq('restaurant_id', rid)) as { key: SecretKey; value: string }[];
+  return Object.fromEntries(rows.map(r => [r.key, r.value]));
+}
 export async function getRestaurant(slug: string): Promise<Restaurant> {
   if (!/^[a-z0-9-]{3,40}$/.test(slug)) throw new ApiError(404, 'not_found', 'Restaurant not found.');
   const r = must(await db().from('restaurants').select('*').eq('slug', slug).maybeSingle());
@@ -133,8 +141,11 @@ export async function countAttempts(rid: string, kind: string, since: Date, filt
 export const topics = {
   staff: (rid: string) => `r-${rid}-staff`,
   session: (sid: string) => `s-${sid}`,
+  display: (rid: string) => `r-${rid}-display`,
 };
-export async function notify(...t: string[]) {
+export async function notify(...t0: string[]) {
+  // the waiting display follows every change the staff screens see
+  const t = [...new Set(t0.flatMap(x => /^r-.+-staff$/.test(x) ? [x, x.replace(/-staff$/, '-display')] : [x]))];
   try {
     await fetch(`${env.url}/realtime/v1/api/broadcast`, {
       method: 'POST',

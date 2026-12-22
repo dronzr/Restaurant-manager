@@ -3,10 +3,11 @@ import { timingSafeEqual } from 'crypto';
 import { z } from 'zod';
 import {
   ApiError, DEVICE_COOKIE, clientIp, db, deviceId, getRestaurant, guestCookie, handle, must, notify, ok,
-  readGuest, setCookie, signToken, topics, type Restaurant,
+  readGuest, secretsOf, setCookie, signToken, topics, type Restaurant,
 } from '@/lib/server';
-import { billOf, menuFor, ordersFor, paymentsFor } from '@/lib/queries';
-import { CALL_REASONS, GUEST_COLORS, LIMITS, PAY_METHODS, REACTIONS, REVIEW_TAGS } from '@/lib/shared';
+import { menuFor, ordersFor } from '@/lib/queries';
+import { billFor, checkoutSignatureOk, onlineReady, razorpayOrder, receiptOf, sendReceiptEmail, settleOnline, shareOf } from '@/lib/money';
+import { CALL_REASONS, GUEST_COLORS, LIMITS, PAY_METHODS, PHONE_RE, REACTIONS, REVIEW_TAGS, maskPhone } from '@/lib/shared';
 import { challengeView, duelAnswer, ensureTeam, initState, myRun, quizAnswer, quizStart, raceDone, runView, scoreboard, tttMove, withChallenge, type Challenge } from '@/lib/games';
 
 type Ctx = { params: Promise<{ slug: string }> };
@@ -58,16 +59,19 @@ export function GET(req: NextRequest, ctx: Ctx) {
         // they scanned a different table: drop the old join and show that table instead
       } else {
         const guests = must(await db().from('guests').select('id, name, color').eq('session_id', sid).eq('removed', false).order('joined_at')) as { id: string; name: string; color: string }[];
-        const orders = await ordersFor([sid]);
-        const bill = billOf(orders);
-        const pays = await paymentsFor([sid]);
-        const paid = pays.reduce((s, p) => s + p.amount, 0);
+        const b = await billFor(r, sid, g.guest.id);
+        const { orders, bill, paid } = b;
+        const keys = await secretsOf(r.id);
+        const member = await memberOf(g.guest.id);
         const call = must(await db().from('service_calls').select('id, reason, note, ack_by, created_at').eq('session_id', sid).is('done_at', null).order('created_at', { ascending: false }).limit(1)) as { id: string; reason: string; ack_by: string | null }[];
         const hasConfirmed = orders.some(o => o.status === 'confirmed');
         return ok({
           mode: 'joined', restaurant: publicRestaurant(r, menu, true), menu, table: { number: sess.dining_tables.number },
           me: { id: g.guest.id, name: g.guest.name, color: g.guest.color }, guests, orders,
-          bill: { items: bill.items, total: bill.total, paid, remaining: Math.max(0, bill.total - paid), mine: bill.items.filter(i => i.guest_id === g.guest.id).reduce((s, i) => s + i.unit_price * i.qty, 0), myPaid: pays.filter(p => p.guest_id === g.guest.id).reduce((s, p) => s + p.amount, 0), guestCount: guests.length, billRequested: sess.bill_requested },
+          bill: { items: bill.items, total: bill.total, gst: bill.gst, paid, remaining: b.remaining, mine: b.mine, myPaid: b.myPaid, guestCount: b.guests, billRequested: sess.bill_requested, pending: b.live.some(p => p.guest_id === g.guest.id && p.status === 'pending') },
+          rewards: r.rewards_on ? { perTen: r.points_per_10, need: r.reward_points, value: r.reward_value, member: member ? { phone: maskPhone(member.phone), points: member.points } : null } : null,
+          online: onlineReady(keys), emailReceipts: !!(keys.resend_api_key && keys.receipt_from),
+          receiptInfo: { address: r.address, phone: r.phone, gstin: r.gstin, note: r.receipt_note },
           call: call[0] || null, staffChecks: r.confirm_every || sess.confirm_all || !hasConfirmed, topics: [topics.session(sid)], now: Date.now(),
           ...(await gamesPayload(r, sid, g.guest.id, req.nextUrl.searchParams.get('games') === '1')),
         });
@@ -88,6 +92,10 @@ const JoinBody = z.object({ action: z.literal('join'), table: z.number().int().p
 const OrderBody = z.object({ action: z.literal('order'), items: z.array(z.object({ id: z.string().uuid(), portion: z.enum(['full', 'half']), qty: z.number().int().min(1).max(20), spice: z.enum(['', 'Mild', 'Regular', 'Extra hot']), note: z.string().max(60), deal: z.boolean() })).min(1).max(30) });
 const CallBody = z.object({ action: z.literal('call'), reason: z.string(), note: z.string().max(80).optional() });
 const PayBody = z.object({ action: z.literal('pay'), split: z.enum(['mine', 'equal', 'custom']), custom: z.number().int().min(0).max(10_000_000).optional(), tipPct: z.union([z.literal(0), z.literal(5), z.literal(10), z.literal(15)]), method: z.string() });
+const OnlineBody = z.object({ action: z.literal('payOnline'), split: z.enum(['mine', 'equal', 'custom']), custom: z.number().int().min(0).max(10_000_000).optional(), tipPct: z.union([z.literal(0), z.literal(5), z.literal(10), z.literal(15)]) });
+const VerifyBody = z.object({ action: z.literal('payVerify'), orderId: z.string().min(6).max(60), paymentId: z.string().min(6).max(60), signature: z.string().regex(/^[a-f0-9]{64}$/) });
+const MemberBody = z.object({ action: z.literal('member'), phone: z.string().regex(/^\d{10}$/) });
+const EmailBody = z.object({ action: z.literal('emailReceipt'), email: z.string().trim().email().max(120) });
 const ReviewBody = z.object({ action: z.literal('review'), stars: z.number().int().min(1).max(5), tags: z.array(z.string()).max(6), comment: z.string().max(300), dishes: z.record(z.string().max(60), z.union([z.literal(1), z.literal(-1)])).optional() });
 const Id = z.string().uuid();
 const GameBody = z.discriminatedUnion('action', [
@@ -164,27 +172,85 @@ export function POST(req: NextRequest, ctx: Ctx) {
         return ok();
       }
       case 'pay': {
-        const b = PayBody.parse(body);
-        if (!PAY_METHODS.includes(b.method)) throw new ApiError(400, 'bad_method');
-        const waitingPay = must(await db().from('payments').select('id').eq('session_id', sid).eq('guest_id', gid).eq('status', 'pending').limit(1)) as unknown[];
-        if (waitingPay.length) throw new ApiError(409, 'payment_waiting', 'Your last payment is still waiting for staff to confirm it.');
-        const orders = await ordersFor([sid]);
-        const bill = billOf(orders);
-        const pays = await paymentsFor([sid]);
-        const paid = pays.reduce((s, p) => s + p.amount, 0);
-        const remaining = Math.max(0, bill.total - paid);
-        const myPaid = pays.filter(p => p.guest_id === gid).reduce((s, p) => s + p.amount, 0);
-        const mine = bill.items.filter(i => i.guest_id === gid).reduce((s, i) => s + i.unit_price * i.qty, 0);
-        const n = Math.max(1, (must(await db().from('guests').select('id').eq('session_id', sid).eq('removed', false)) as unknown[]).length);
-        const base = b.split === 'mine' ? mine - myPaid : b.split === 'equal' ? bill.total / n - myPaid : (b.custom || 0);
-        const amount = Math.max(0, Math.min(remaining, Math.round(base)));
-        if (amount <= 0) throw new ApiError(400, 'nothing_to_pay', 'There is nothing to pay for this split.');
-        const tip = Math.round(amount * b.tipPct / 100);
-        // No payment gateway yet, so every payment waits for staff to confirm they received it.
-        // PAYMENT GATEWAY: create a Razorpay/Stripe order here and mark it paid only from the gateway's signed webhook.
-        must(await db().from('payments').insert({ restaurant_id: r.id, session_id: sid, guest_id: gid, amount, tip, method: b.method, status: 'pending' }));
+        const b0 = PayBody.parse(body);
+        if (!PAY_METHODS.includes(b0.method)) throw new ApiError(400, 'bad_method');
+        const b = await billFor(r, sid, gid);
+        if (b.live.some(p => p.guest_id === gid && p.status === 'pending')) throw new ApiError(409, 'payment_waiting', 'Your last payment is still waiting for staff to confirm it.');
+        const { amount, tip } = shareOf(b, b0);
+        // Paid at the counter or to a waiter, so staff confirm it once they see the money.
+        must(await db().from('payments').insert({ restaurant_id: r.id, session_id: sid, guest_id: gid, amount, tip, method: b0.method, status: 'pending' }));
         await notify(topics.staff(r.id), topics.session(sid));
-        return ok({ ok: true, amount, tip, method: b.method });
+        return ok({ ok: true, amount, tip, method: b0.method });
+      }
+      case 'payOnline': {
+        const b0 = OnlineBody.parse(body);
+        const keys = await secretsOf(r.id);
+        if (!onlineReady(keys)) throw new ApiError(409, 'online_off', 'Online payment is not switched on here. Please pay at the counter.');
+        const b = await billFor(r, sid, gid);
+        if (b.live.some(p => p.guest_id === gid && p.status === 'pending')) throw new ApiError(409, 'payment_waiting', 'Your last payment is still waiting for staff to confirm it.');
+        // an earlier online attempt this guest never finished doesn't count; clear it before starting again
+        await db().from('payments').delete().eq('session_id', sid).eq('guest_id', gid).eq('status', 'pending').not('gateway_order', 'is', null);
+        const { amount, tip } = shareOf(b, b0);
+        const pay = must(await db().from('payments').insert({ restaurant_id: r.id, session_id: sid, guest_id: gid, amount, tip, method: 'Online', status: 'pending', gateway_order: 'new_' + crypto.randomUUID() }).select('id').single()) as { id: string };
+        const orderId = await razorpayOrder(keys, (amount + tip) * 100, pay.id.slice(0, 40), { restaurant: r.slug, table_session: sid });
+        must(await db().from('payments').update({ gateway_order: orderId }).eq('id', pay.id));
+        return ok({ orderId, keyId: keys.razorpay_key_id, amount: amount + tip, name: r.name, guest: g.guest.name });
+      }
+      case 'payVerify': {
+        const b0 = VerifyBody.parse(body);
+        const keys = await secretsOf(r.id);
+        if (!keys.razorpay_key_secret || !checkoutSignatureOk(keys.razorpay_key_secret, b0.orderId, b0.paymentId, b0.signature)) throw new ApiError(400, 'bad_signature', 'We could not confirm this payment. If money left your account, show this screen to staff.');
+        const mine = must(await db().from('payments').select('id').eq('gateway_order', b0.orderId).eq('guest_id', gid).maybeSingle());
+        if (!mine) throw new ApiError(404, 'no_payment');
+        await settleOnline(b0.orderId, b0.paymentId);
+        await notify(topics.staff(r.id), topics.session(sid));
+        return ok({ ok: true });
+      }
+      case 'member': {
+        const b0 = MemberBody.parse(body);
+        if (!r.rewards_on) throw new ApiError(409, 'rewards_off', 'Reward points are switched off.');
+        if (!PHONE_RE.test(b0.phone)) throw new ApiError(400, 'bad_phone', 'Please enter a 10-digit mobile number.');
+        const me = must(await db().from('guests').select('member_id').eq('id', gid).single()) as { member_id: string | null };
+        if (me.member_id) throw new ApiError(409, 'already_saved', 'Your points are already being saved to a number.');
+        let m = must(await db().from('members').select('id').eq('restaurant_id', r.id).eq('phone', b0.phone).maybeSingle()) as { id: string } | null;
+        if (!m) {
+          const ins = await db().from('members').insert({ restaurant_id: r.id, phone: b0.phone, name: g.guest.name }).select('id').single();
+          m = ins.data as { id: string } | null;
+          if (!m) m = must(await db().from('members').select('id').eq('restaurant_id', r.id).eq('phone', b0.phone).single()) as { id: string }; // added by someone else a moment ago
+        }
+        must(await db().from('guests').update({ member_id: m.id }).eq('id', gid));
+        // points for payments already confirmed during this visit
+        const done = must(await db().from('payments').select('id').eq('session_id', sid).eq('guest_id', gid).eq('status', 'paid').neq('method', 'Reward')) as { id: string }[];
+        for (const p of done) await db().rpc('rm_points_for_payment', { p_payment: p.id });
+        const after = await memberOf(gid);
+        return ok({ member: after ? { phone: maskPhone(after.phone), points: after.points } : null });
+      }
+      case 'redeem': {
+        if (!r.rewards_on) throw new ApiError(409, 'rewards_off', 'Reward points are switched off.');
+        const m = await memberOf(gid);
+        if (!m || m.points < r.reward_points) throw new ApiError(409, 'not_enough', `You need ${r.reward_points} points for ₹${r.reward_value} off.`);
+        const b = await billFor(r, sid, gid);
+        if (b.live.some(p => p.status === 'pending' && (p.guest_id === gid || (p.method === 'Reward' && p.member_id === m.id)))) throw new ApiError(409, 'payment_waiting', 'Your last payment is still waiting for staff to confirm it.');
+        const amount = Math.min(r.reward_value, b.remaining);
+        if (amount <= 0) throw new ApiError(400, 'nothing_to_pay', 'There is nothing left to pay.');
+        must(await db().from('payments').insert({ restaurant_id: r.id, session_id: sid, guest_id: gid, amount, tip: 0, method: 'Reward', status: 'pending', member_id: m.id }));
+        await notify(topics.staff(r.id), topics.session(sid));
+        return ok({ ok: true, amount });
+      }
+      case 'receipt': {
+        const b = await billFor(r, sid, gid);
+        return ok({ receipt: receiptOf(r, await tableNo(sid), b, await memberOf(gid)) });
+      }
+      case 'emailReceipt': {
+        const b0 = EmailBody.parse(body);
+        const keys = await secretsOf(r.id);
+        if (!keys.resend_api_key || !keys.receipt_from) throw new ApiError(409, 'email_off', 'Emailed receipts are not switched on here. You can download it instead.');
+        const sent = must(await db().from('receipt_emails').select('id').eq('session_id', sid).eq('guest_id', gid).limit(LIMITS.receiptEmailsPerGuest)) as unknown[];
+        if (sent.length >= LIMITS.receiptEmailsPerGuest) throw new ApiError(429, 'email_limit', 'We have already emailed this receipt. You can download it instead.');
+        const b = await billFor(r, sid, gid);
+        must(await db().from('receipt_emails').insert({ restaurant_id: r.id, session_id: sid, guest_id: gid }));
+        await sendReceiptEmail(keys.resend_api_key, keys.receipt_from, b0.email, receiptOf(r, await tableNo(sid), b, null));
+        return ok({ ok: true });
       }
       case 'review': {
         const b = ReviewBody.parse(body);
@@ -203,6 +269,12 @@ export function POST(req: NextRequest, ctx: Ctx) {
         throw new ApiError(400, 'unknown_action');
     }
   });
+}
+
+async function memberOf(gid: string) {
+  const g = must(await db().from('guests').select('member_id').eq('id', gid).maybeSingle()) as { member_id: string | null } | null;
+  if (!g?.member_id) return null;
+  return must(await db().from('members').select('id, phone, points').eq('id', g.member_id).maybeSingle()) as { id: string; phone: string; points: number } | null;
 }
 
 /* ---------------- joining a table: the anti-fraud gate ---------------- */
@@ -329,4 +401,9 @@ async function games(r: Restaurant, sid: string, gid: string, b: z.infer<typeof 
     }
     case 'seen': await withChallenge(b.id, sid, (c, side) => (c.status === 'pending' || c.status === 'active') ? undefined : ({ ...c, state: { ...c.state, seen: { ...(c.state.seen || {}), [side]: true } } })); return ok();
   }
+}
+
+async function tableNo(sid: string) {
+  const t = must(await db().from('table_sessions').select('dining_tables(number)').eq('id', sid).single()) as unknown as { dining_tables: { number: number } };
+  return t.dining_tables.number;
 }

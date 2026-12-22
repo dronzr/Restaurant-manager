@@ -1,7 +1,8 @@
 import { NextRequest } from 'next/server';
 import { z } from 'zod';
 import { ApiError, db, getRestaurant, handle, joinCode, must, notify, ok, requireStaff, topics } from '@/lib/server';
-import { billOf, menuFor, ordersFor, paymentsFor } from '@/lib/queries';
+import { billOf, counts, menuFor, ordersFor, paymentsFor } from '@/lib/queries';
+import { maskPhone } from '@/lib/shared';
 
 type Ctx = { params: Promise<{ slug: string }> };
 type Session = { id: string; table_id: string; party: number; join_code: string; failed_attempts: number; locked: boolean; bill_requested: boolean; opened_at: string; label: string; confirm_all: boolean; opened_by: string | null };
@@ -16,17 +17,20 @@ export function GET(req: NextRequest, ctx: Ctx) {
     const sessions = must(await db().from('table_sessions').select('id, table_id, party, join_code, failed_attempts, locked, bill_requested, opened_at, label, confirm_all, opened_by').eq('restaurant_id', r.id).is('closed_at', null)) as Session[];
     const staffNames = must(await db().from('staff').select('id, name').eq('restaurant_id', r.id)) as { id: string; name: string }[];
     const sids = sessions.map(s => s.id);
-    const [orders, pays] = await Promise.all([ordersFor(sids), paymentsFor(sids)]);
+    const [orders, allPays] = await Promise.all([ordersFor(sids), paymentsFor(sids)]);
+    const pays = allPays.filter(counts); // an online payment the guest never finished doesn't count
     const guests = sids.length ? must(await db().from('guests').select('id, name, color, session_id').in('session_id', sids).eq('removed', false).order('joined_at')) as { id: string; name: string; color: string; session_id: string }[] : [];
     const calls = must(await db().from('service_calls').select('id, session_id, reason, note, created_at, ack_by, guests(name)').eq('restaurant_id', r.id).is('done_at', null).order('created_at')) as unknown as { id: string; session_id: string; reason: string; note: string; created_at: string; ack_by: string | null; guests: { name: string } | null }[];
     const alerts = must(await db().from('alerts').select('id, kind, message, created_at, table_id').eq('restaurant_id', r.id).is('dismissed_at', null).order('created_at', { ascending: false }).limit(30)) as { id: string; kind: string; message: string; created_at: string; table_id: string | null }[];
+    const memberIds = [...new Set(pays.map(p => p.member_id).filter(Boolean))] as string[];
+    const members = memberIds.length ? must(await db().from('members').select('id, phone').in('id', memberIds)) as { id: string; phone: string }[] : [];
     const numOf = (tableId: string | null) => tables.find(t => t.id === tableId)?.number ?? 0;
     const sessTable = (sid: string) => numOf(sessions.find(s => s.id === sid)?.table_id || null);
 
     const tableViews = tables.map(t => {
       const s = sessions.find(x => x.table_id === t.id);
       if (!s) return { ...t, state: 'free', session: null };
-      const os = orders.filter(o => o.session_id === s.id), bill = billOf(os), paid = pays.filter(p => p.session_id === s.id).reduce((a, p) => a + p.amount, 0);
+      const os = orders.filter(o => o.session_id === s.id), bill = billOf(os, r), paid = pays.filter(p => p.session_id === s.id).reduce((a, p) => a + p.amount, 0);
       const help = calls.some(c => c.session_id === s.id);
       const state = help ? 'help' : bill.total > 0 && paid >= bill.total ? 'paid' : s.bill_requested || paid > 0 ? 'bill' : os.some(o => o.status === 'pending') ? 'ordering' : bill.items.some(i => i.status !== 'served') ? 'waiting' : bill.items.length ? 'eating' : 'seated';
       const ps = pays.filter(p => p.session_id === s.id);
@@ -44,7 +48,7 @@ export function GET(req: NextRequest, ctx: Ctx) {
       calls: calls.map(c => ({ id: c.id, table: sessTable(c.session_id), reason: c.reason, note: c.note, created_at: c.created_at, ack_by: c.ack_by, name: c.guests?.name || 'Guest' })),
       pending: orders.filter(o => o.status === 'pending').map(o => ({ ...o, table_number: sessTable(o.session_id) })),
       ready: orders.filter(o => o.status === 'confirmed' && o.items.some(i => i.status === 'ready')).map(o => ({ ...o, table_number: sessTable(o.session_id) })),
-      cash: pays.filter(p => p.status === 'pending').map(p => ({ ...p, table: sessTable(p.session_id), name: guests.find(g => g.id === p.guest_id)?.name || 'Guest' })),
+      cash: pays.filter(p => p.status === 'pending').map(p => ({ ...p, table: sessTable(p.session_id), name: guests.find(g => g.id === p.guest_id)?.name || 'Guest', phone: p.member_id ? maskPhone(members.find(m => m.id === p.member_id)?.phone || '') : null })),
       stock: (await menuFor(r.id)).map(m => ({ id: m.id, name: m.name, category: m.category, station: m.station, sold_out: m.sold_out, price: m.price_full, veg: m.veg })),
     });
   });
@@ -131,8 +135,16 @@ export function POST(req: NextRequest, ctx: Ctx) {
       }
       case 'dismiss': must(await db().from('alerts').update({ dismissed_at: now }).eq('id', b.alertId).eq('restaurant_id', r.id)); break;
       case 'cashOk': {
-        const p = must(await db().from('payments').update({ status: 'paid', collected_by: me.name }).eq('id', b.paymentId).eq('restaurant_id', r.id).eq('status', 'pending').select('session_id').maybeSingle()) as { session_id: string } | null;
-        if (p) sessionTopics.push(p.session_id);
+        const p = must(await db().from('payments').update({ status: 'paid', collected_by: me.name }).eq('id', b.paymentId).eq('restaurant_id', r.id).eq('status', 'pending').is('gateway_order', null).select('id, session_id, method').maybeSingle()) as { id: string; session_id: string; method: string } | null;
+        if (p) {
+          sessionTopics.push(p.session_id);
+          // credit reward points for money paid, or spend them for a reward used on the bill
+          const pts = must(await db().rpc('rm_points_for_payment', { p_payment: p.id })) as { result: string };
+          if (p.method === 'Reward' && pts.result !== 'redeemed') {
+            await db().from('payments').delete().eq('id', p.id);
+            throw new ApiError(409, 'not_enough', 'This guest no longer has enough reward points, so the reward was removed.');
+          }
+        }
         break;
       }
       case 'payNo': {
@@ -144,7 +156,7 @@ export function POST(req: NextRequest, ctx: Ctx) {
       case 'cashFull': {
         await sessionOf(b.sessionId);
         const [os, ps] = await Promise.all([ordersFor([b.sessionId]), paymentsFor([b.sessionId])]);
-        const left = billOf(os).total - ps.reduce((a, p) => a + p.amount, 0);
+        const left = billOf(os, r).total - ps.filter(counts).reduce((a, p) => a + p.amount, 0);
         if (left > 0) must(await db().from('payments').insert({ restaurant_id: r.id, session_id: b.sessionId, guest_id: null, amount: left, tip: 0, method: 'Cash', status: 'paid', collected_by: me.name }));
         must(await db().from('payments').update({ status: 'paid', collected_by: me.name }).eq('session_id', b.sessionId).eq('status', 'pending'));
         sessionTopics.push(b.sessionId);
