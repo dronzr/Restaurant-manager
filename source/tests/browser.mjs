@@ -10,7 +10,7 @@ import { freshDb, psql } from './dbutil.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SITE = path.resolve(HERE, '../out/site');
 const SHOTS = path.join(HERE, 'shots');
-fs.mkdirSync(SHOTS, { recursive: true });
+fs.mkdirSync(path.join(SHOTS, 'small'), { recursive: true });
 const DBN = 'rm_browser';
 process.env.TEST_DATABASE_URL = freshDb(DBN);
 process.env.SUPABASE_URL = 'http://127.0.0.1:9'; process.env.SUPABASE_SERVICE_ROLE_KEY = 'svc';
@@ -96,6 +96,7 @@ async function screen(name, url, { tokens, phone = false, after, full = false, a
   if (after) { try { await after(page); await page.waitForTimeout(500); } catch (e) { problems.push(`${name}: ${e.message.split('\n')[0]}`); } }
   const file = `${String(shots.length + 1).padStart(2, '0')}-${name}.png`;
   await page.screenshot({ path: path.join(SHOTS, file), fullPage: full });
+  await page.screenshot({ path: path.join(SHOTS, 'small', file.replace('.png', '.jpg')), fullPage: full, type: 'jpeg', quality: 55, scale: 'css' });
   const text = (await page.locator('body').innerText().catch(() => '')).slice(0, 4000);
   shots.push({ file, name, text: text.replace(/\s+/g, ' ').slice(0, 300) });
   if (/Something went wrong|Restaurant not found/.test(text)) problems.push(`${name}: page shows an error: ${text.slice(0, 160)}`);

@@ -77,10 +77,9 @@ jobs:
       - name: Print small copies of the screenshots (for reviewers without artifact access)
         if: always()
         run: |
-          cd tests/shots
-          for f in *.png; do
-            convert "$f" -resize '900x900>' -quality 62 "/tmp/${f%.png}.jpg"
-            echo "SHOT-BEGIN $f"; base64 -w 3000 "/tmp/${f%.png}.jpg" | sed 's/^/SHOT /'; echo "SHOT-END $f"
+          cd tests/shots/small
+          for f in *.jpg; do
+            echo "SHOT-BEGIN $f"; base64 -w 3000 "$f" | sed 's/^/SHOT /'; echo "SHOT-END $f"
           done
       - uses: actions/upload-artifact@v4
         if: always()
