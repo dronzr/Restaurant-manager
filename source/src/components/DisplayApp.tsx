@@ -32,12 +32,12 @@ export default function DisplayApp({ slug }: { slug: string }) {
       <section className="col2" aria-label="Being prepared">
         <div className="row between"><h2 className="hf" style={{ fontSize: 26 }}>Being prepared</h2><span className="pill" style={{ background: 'var(--k3)', color: '#fff' }}>{cooking.length}</span></div>
         <div className="tick">{cooking.map((o, i) => <div key={i} className="tk"><span style={{ color: '#B9BEC7', fontSize: 15 }}>Table</span><b>{o.table}</b><span style={{ color: '#B9BEC7', fontSize: 15 }}>{o.number ? `Order #${o.number} · ` : ''}{o.stage === 'cooking' ? 'cooking' : 'in the queue'} · {mins(o.since)} min</span></div>)}
-          {!cooking.length && <span style={{ color: '#B9BEC7' }}>Nothing waiting right now.</span>}</div>
+          {!cooking.length && <span style={{ color: '#B9BEC7', gridColumn: '1 / -1' }}>Nothing waiting right now.</span>}</div>
       </section>
       <section className="col2" aria-label="Ready">
         <div className="row between"><h2 className="hf" style={{ fontSize: 26 }}>On its way to you</h2><span className="pill" style={{ background: 'var(--g)', color: '#fff' }}>{ready.length}</span></div>
         <div className="tick">{ready.map((o, i) => <div key={i} className="tk r"><span style={{ color: '#CDEBDF', fontSize: 15 }}>Table</span><b>{o.table}</b><span style={{ color: '#CDEBDF', fontSize: 15 }}>{o.number ? `Order #${o.number} · ` : ''}ready</span></div>)}
-          {!ready.length && <span style={{ color: '#B9BEC7' }}>Ready orders show up here.</span>}</div>
+          {!ready.length && <span style={{ color: '#B9BEC7', gridColumn: '1 / -1' }}>Ready orders show up here.</span>}</div>
       </section>
       <section className="col2" aria-label="Tonight's scoreboard">
         <div className="row" style={{ gap: 10 }}><Icon n="trophy" c="#F5A524" /><h2 className="hf" style={{ fontSize: 24 }}>Tonight&apos;s scoreboard</h2></div>
