@@ -41,6 +41,15 @@ export async function razorpayOrder(k: RzpKeys, paise: number, receipt: string, 
   if (!res.ok || !j.id) { console.error('razorpay order failed', res.status, j.error?.description); throw new ApiError(502, 'gateway_error', 'Online payment is not available right now. Please pay at the counter.'); }
   return j.id;
 }
+// What Razorpay has for one order: a captured payment's id, or a payment still being processed.
+export async function razorpayOrderState(k: RzpKeys, orderId: string): Promise<{ paid?: string; processing: boolean }> {
+  const res = await fetch(`https://api.razorpay.com/v1/orders/${encodeURIComponent(orderId)}/payments`, {
+    headers: { Authorization: 'Basic ' + btoa(`${k.razorpay_key_id}:${k.razorpay_key_secret}`) },
+  });
+  const j = await res.json().catch(() => ({})) as { items?: { id: string; status: string }[] };
+  if (!res.ok || !Array.isArray(j.items)) { console.error('razorpay order check failed', res.status); throw new ApiError(502, 'gateway_error', 'We could not check your earlier online payment. Please wait a minute and try again, or pay at the counter.'); }
+  return { paid: j.items.find(p => p.status === 'captured')?.id, processing: j.items.some(p => p.status === 'authorized') };
+}
 const same = (a: string, b: string) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
 export const hmacHex = (secret: string, data: string) => createHmac('sha256', secret).update(data).digest('hex');
 // Checkout's success message: signed with the key secret over "order_id|payment_id".

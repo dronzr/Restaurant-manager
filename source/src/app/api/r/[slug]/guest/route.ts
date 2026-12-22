@@ -6,7 +6,7 @@ import {
   readGuest, secretsOf, setCookie, signToken, topics, type Restaurant,
 } from '@/lib/server';
 import { menuFor, ordersFor } from '@/lib/queries';
-import { billFor, checkoutSignatureOk, onlineReady, razorpayOrder, receiptOf, sendReceiptEmail, settleOnline, shareOf } from '@/lib/money';
+import { billFor, checkoutSignatureOk, onlineReady, razorpayOrder, razorpayOrderState, receiptOf, sendReceiptEmail, settleOnline, shareOf } from '@/lib/money';
 import { CALL_REASONS, GUEST_COLORS, LIMITS, PAY_METHODS, PHONE_RE, REACTIONS, REVIEW_TAGS, maskPhone } from '@/lib/shared';
 import { challengeView, duelAnswer, ensureTeam, initState, myRun, quizAnswer, quizStart, raceDone, runView, scoreboard, tttMove, withChallenge, type Challenge } from '@/lib/games';
 
@@ -186,10 +186,23 @@ export function POST(req: NextRequest, ctx: Ctx) {
         const b0 = OnlineBody.parse(body);
         const keys = await secretsOf(r.id);
         if (!onlineReady(keys)) throw new ApiError(409, 'online_off', 'Online payment is not switched on here. Please pay at the counter.');
+        // Earlier online attempts by this guest: ask Razorpay about each before starting another, so money that
+        // already arrived (for example, the phone lost signal before the confirmation) is recorded, never lost.
+        const earlier = must(await db().from('payments').select('id, gateway_order').eq('session_id', sid).eq('guest_id', gid).eq('status', 'pending').not('gateway_order', 'is', null).order('created_at', { ascending: false })) as { id: string; gateway_order: string }[];
+        if (earlier.length >= 5) throw new ApiError(429, 'too_many_tries', 'Too many online payment tries. Please pay at the counter.');
+        for (const e of earlier) {
+          if (e.gateway_order.startsWith('new_')) { await db().from('payments').delete().eq('id', e.id).eq('status', 'pending'); continue; } // never reached Razorpay
+          const st = await razorpayOrderState(keys, e.gateway_order);
+          if (st.paid) {
+            await settleOnline(e.gateway_order, st.paid);
+            await notify(topics.staff(r.id), topics.session(sid));
+            throw new ApiError(409, 'already_paid', 'Your earlier online payment went through, so your bill is updated. No need to pay again.');
+          }
+          if (st.processing) throw new ApiError(409, 'payment_waiting', 'Your earlier online payment is still being processed. Please wait a minute before trying again.');
+          // not paid: the row stays (it doesn't count toward the bill) so a late webhook can still settle it
+        }
         const b = await billFor(r, sid, gid);
         if (b.live.some(p => p.guest_id === gid && p.status === 'pending')) throw new ApiError(409, 'payment_waiting', 'Your last payment is still waiting for staff to confirm it.');
-        // an earlier online attempt this guest never finished doesn't count; clear it before starting again
-        await db().from('payments').delete().eq('session_id', sid).eq('guest_id', gid).eq('status', 'pending').not('gateway_order', 'is', null);
         const { amount, tip } = shareOf(b, b0);
         const pay = must(await db().from('payments').insert({ restaurant_id: r.id, session_id: sid, guest_id: gid, amount, tip, method: 'Online', status: 'pending', gateway_order: 'new_' + crypto.randomUUID() }).select('id').single()) as { id: string };
         const orderId = await razorpayOrder(keys, (amount + tip) * 100, pay.id.slice(0, 40), { restaurant: r.slug, table_session: sid });

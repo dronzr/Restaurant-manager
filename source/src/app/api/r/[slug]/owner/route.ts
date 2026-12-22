@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { ApiError, db, env, getRestaurant, secretsOf, guestUrl, handle, must, notify, ok, qrToken, requireStaff, setCookie, signToken, staffCookie, topics, type Restaurant } from '@/lib/server';
 import { billOf, counts, menuFor, ordersFor, paymentsFor } from '@/lib/queries';
-import { ALLERGENS, STATIONS, type Role } from '@/lib/shared';
+import { ALLERGENS, LIMITS, STATIONS, type Role } from '@/lib/shared';
 import { scoreboard } from '@/lib/games';
 
 type Ctx = { params: Promise<{ slug: string }> };
@@ -98,8 +98,13 @@ const Body = z.discriminatedUnion('action', [
   z.object({ action: z.literal('billing'), gstin: z.string().trim().toUpperCase().regex(/^$|^[0-9]{2}[A-Z0-9]{13}$/, 'A GSTIN has 15 letters and numbers'), gst_rate: z.number().min(0).max(28), gst_included: z.boolean(), receipt_note: z.string().trim().max(140), phone: z.string().trim().max(20) }),
   z.object({ action: z.literal('rewards'), rewards_on: z.boolean(), points_per_10: z.number().int().min(0).max(10), reward_points: z.number().int().min(10).max(100000), reward_value: z.number().int().min(1).max(100000) }),
   z.object({ action: z.literal('display'), display_on: z.boolean() }),
-  z.object({ action: z.literal('secret'), key: z.enum(['razorpay_key_id', 'razorpay_key_secret', 'razorpay_webhook_secret', 'resend_api_key', 'receipt_from']), value: z.string().trim().max(200).nullable() }),
+  z.object({ action: z.literal('secret'), key: z.enum(['razorpay_key_id', 'razorpay_key_secret', 'razorpay_webhook_secret', 'resend_api_key', 'receipt_from']), value: z.string().trim().max(200).nullable(), pin: z.string().regex(/^\d{4,6}$/) }),
 ]);
+
+// Managers can do everything, so new or changed manager PINs must be long enough not to be guessed.
+function checkManagerPin(role: string, pin: string) {
+  if (role === 'manager' && pin.length < LIMITS.managerPinDigits) throw new ApiError(400, 'pin_short', `A manager needs a ${LIMITS.managerPinDigits}-digit PIN.`);
+}
 
 async function pinInUse(rid: string, pin: string, exceptId?: string) {
   const staff = must(await db().from('staff').select('id, pin_hash').eq('restaurant_id', rid).eq('active', true)) as { id: string; pin_hash: string }[];
@@ -139,11 +144,15 @@ export function POST(req: NextRequest, ctx: Ctx) {
         break;
       }
       case 'addStaff': {
+        checkManagerPin(b.role, b.pin);
         if (await pinInUse(r.id, b.pin)) throw new ApiError(409, 'pin_taken', 'Someone already uses that PIN. Pick another.');
         must(await db().from('staff').insert({ restaurant_id: r.id, name: b.name, role: b.role as Role, pin_hash: await bcrypt.hash(b.pin, 10) }));
         break;
       }
       case 'setPin': {
+        const who = must(await db().from('staff').select('role').eq('id', b.id).eq('restaurant_id', r.id).maybeSingle()) as { role: Role } | null;
+        if (!who) throw new ApiError(404, 'not_found');
+        checkManagerPin(who.role, b.pin);
         if (await pinInUse(r.id, b.pin, b.id)) throw new ApiError(409, 'pin_taken', 'Someone already uses that PIN. Pick another.');
         // A new PIN signs that person out on every phone. Whole seconds, so a token issued right after still counts.
         const cutoff = new Date(Math.floor(Date.now() / 1000) * 1000).toISOString();
@@ -168,10 +177,21 @@ export function POST(req: NextRequest, ctx: Ctx) {
       case 'display': must(await db().from('restaurants').update({ display_on: b.display_on }).eq('id', r.id)); break;
       case 'secret': {
         // Keys are write-only: they can be replaced or removed, never read back.
+        // Payment and email keys decide where guests' money and receipts go, so the manager types their own PIN again,
+        // and every change leaves an alert on the staff screens.
+        const mine = must(await db().from('staff').select('pin_hash').eq('id', me.stid).maybeSingle()) as { pin_hash: string } | null;
+        if (!mine || !(await bcrypt.compare(b.pin, mine.pin_hash))) {
+          await db().from('alerts').insert({ restaurant_id: r.id, kind: 'security', message: `${me.name} tried to change a payment or email key with a wrong PIN.` });
+          await notify(topics.staff(r.id));
+          throw new ApiError(403, 'wrong_pin', 'That PIN is not right. Type your own PIN to change keys.');
+        }
         if (b.key === 'razorpay_key_id' && b.value && !/^rzp_(test|live)_[A-Za-z0-9]{8,}$/.test(b.value)) throw new ApiError(400, 'bad_key', 'A Razorpay key id starts with rzp_test_ or rzp_live_.');
         if (b.key === 'receipt_from' && b.value && !/^[^<>]{0,60}<?[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+>?$/.test(b.value)) throw new ApiError(400, 'bad_from', 'Use an address like Sudama Kuti <receipts@yourdomain.in>.');
         if (b.value) must(await db().from('restaurant_secrets').upsert({ restaurant_id: r.id, key: b.key, value: b.value, updated_at: new Date().toISOString() }));
         else must(await db().from('restaurant_secrets').delete().eq('restaurant_id', r.id).eq('key', b.key));
+        const names: Record<string, string> = { razorpay_key_id: 'Razorpay key id', razorpay_key_secret: 'Razorpay key secret', razorpay_webhook_secret: 'Razorpay webhook secret', resend_api_key: 'Resend API key', receipt_from: 'receipt sender address' };
+        await db().from('alerts').insert({ restaurant_id: r.id, kind: 'security', message: `${me.name} ${b.value ? 'changed' : 'removed'} the ${names[b.key]}.` });
+        await notify(topics.staff(r.id));
         return ok({ ok: true, keys: await keyFlags(r.id) });
       }
       case 'settings': {

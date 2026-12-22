@@ -155,10 +155,19 @@ export function POST(req: NextRequest, ctx: Ctx) {
       }
       case 'cashFull': {
         await sessionOf(b.sessionId);
+        // First settle what staff can see (counter payments and rewards) exactly as confirming them one by one would,
+        // so reward points are spent. Unfinished online payments are left alone: no money arrived for them.
+        const waiting = must(await db().from('payments').select('id').eq('session_id', b.sessionId).eq('restaurant_id', r.id).eq('status', 'pending').is('gateway_order', null)) as { id: string }[];
+        for (const w of waiting) {
+          const p = must(await db().from('payments').update({ status: 'paid', collected_by: me.name }).eq('id', w.id).eq('status', 'pending').select('id, method').maybeSingle()) as { id: string; method: string } | null;
+          if (!p) continue;
+          const pts = must(await db().rpc('rm_points_for_payment', { p_payment: p.id })) as { result: string };
+          if (p.method === 'Reward' && pts.result !== 'redeemed') await db().from('payments').delete().eq('id', p.id); // not enough points left: no discount
+        }
+        // then take whatever is still left in cash
         const [os, ps] = await Promise.all([ordersFor([b.sessionId]), paymentsFor([b.sessionId])]);
         const left = billOf(os, r).total - ps.filter(counts).reduce((a, p) => a + p.amount, 0);
         if (left > 0) must(await db().from('payments').insert({ restaurant_id: r.id, session_id: b.sessionId, guest_id: null, amount: left, tip: 0, method: 'Cash', status: 'paid', collected_by: me.name }));
-        must(await db().from('payments').update({ status: 'paid', collected_by: me.name }).eq('session_id', b.sessionId).eq('status', 'pending'));
         sessionTopics.push(b.sessionId);
         break;
       }

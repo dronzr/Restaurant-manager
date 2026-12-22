@@ -100,8 +100,11 @@ export const LIMITS = {
   codeTriesPerDevice: 3, // wrong table codes on one phone, per table session
   codeTriesPerTable: 5, // wrong codes on one table session before joining locks
   codeTriesPerIp15m: 12, // wrong codes from one network in 15 minutes, any table
-  pinTriesPerIp15m: 10, // wrong staff PINs from one network in 15 minutes
-  pinTriesPerRestaurant15m: 30, // wrong staff PINs for the whole restaurant in 15 minutes, any network
+  pinTriesPerIp15m: 5, // wrong staff PINs from one network in 15 minutes (devices that never signed in)
+  pinTriesUnknownPerHour: 8, // wrong staff PINs per hour from all devices that never signed in here
+  pinTriesUnknownPerDay: 30, // the same, per 24 hours
+  pinTriesPerDevice15m: 5, // wrong staff PINs from one trusted device (one that signed in before) in 15 minutes
+  managerPinDigits: 6, // new or changed manager PINs need this many digits
   pendingOrdersPerSession: 6, // orders waiting for staff at one table before new ones are refused
   quizStartsPerGuest30m: 20, // solo quiz rounds one guest can start in 30 minutes
   receiptEmailsPerGuest: 2, // emailed receipts per guest per visit

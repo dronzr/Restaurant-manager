@@ -4,7 +4,7 @@ import { freshDb, psql } from './dbutil.mjs';
 const DBN = process.env.DBNAME || 'rm_e2e';
 process.env.TEST_DATABASE_URL = freshDb(DBN);
 process.env.SUPABASE_URL = 'http://127.0.0.1:9'; process.env.SUPABASE_SERVICE_ROLE_KEY = 'svc';
-const { start, pings, emails, gatewayOrders } = await import('./server.mjs');
+const { start, pings, emails, gatewayOrders, gatewayPayments } = await import('./server.mjs');
 const { createHmac } = await import('node:crypto');
 const { Device } = await import('./client.mjs');
 const PORT = 8790 + Math.floor(Math.random() * 100);
@@ -386,10 +386,10 @@ await test('rewards: not enough points is refused; with enough, staff confirm th
   expect(sql(`select points from members where phone='9876543210'`) === '30', 'points after reward ' + sql(`select points from members where phone='9876543210'`));
 });
 await test('payment keys are write-only: the owner can set them but never read them back', async () => {
-  expect((await owner.post(`${R}/owner`, { action: 'secret', key: 'razorpay_key_id', value: 'not-a-key' })).status === 400, 'bad key id accepted');
-  expect((await waiter.post(`${R}/owner`, { action: 'secret', key: 'razorpay_key_id', value: 'rzp_test_ABCDEFGH12' })).status === 403, 'waiter set a key');
+  expect((await owner.post(`${R}/owner`, { action: 'secret', key: 'razorpay_key_id', value: 'not-a-key', pin: '482915' })).status === 400, 'bad key id accepted');
+  expect((await waiter.post(`${R}/owner`, { action: 'secret', key: 'razorpay_key_id', value: 'rzp_test_ABCDEFGH12', pin: '3141' })).status === 403, 'waiter set a key');
   for (const [key, value] of [['razorpay_key_id', 'rzp_test_ABCDEFGH12'], ['razorpay_key_secret', 'test-secret-xyz'], ['razorpay_webhook_secret', 'hook-secret-123'], ['resend_api_key', 're_test_key'], ['receipt_from', 'Sudama Kuti <receipts@example.test>']])
-    expect((await owner.post(`${R}/owner`, { action: 'secret', key, value })).status === 200, 'set ' + key);
+    expect((await owner.post(`${R}/owner`, { action: 'secret', key, value, pin: '482915' })).status === 200, 'set ' + key);
   const st = await owner.get(`${R}/owner?section=settings`);
   const text = JSON.stringify(st.body);
   expect(st.body.keys.razorpay && st.body.keys.email && !text.includes('test-secret-xyz') && !text.includes('hook-secret-123') && !text.includes('re_test_key'), 'settings leaked a secret: ' + JSON.stringify(st.body.keys));
@@ -417,6 +417,32 @@ await test('Razorpay webhook: ignored without the right signature, settles the p
   expect(sql(`select status from payments where gateway_order='${o.body.orderId}'`) === 'pending', 'paid with a bad signature');
   await hook(createHmac('sha256', 'hook-secret-123').update(body).digest('hex'));
   expect(sql(`select status from payments where gateway_order='${o.body.orderId}'`) === 'paid', 'webhook did not settle it');
+});
+await test('payment keys: a manager must type their own PIN again, and every change leaves an alert', async () => {
+  const before = Number(sql(`select count(*) from alerts where kind='security'`));
+  expect((await owner.post(`${R}/owner`, { action: 'secret', key: 'razorpay_key_id', value: 'rzp_test_EVILKEY999' })).status === 400, 'changed a key with no PIN');
+  expect((await owner.post(`${R}/owner`, { action: 'secret', key: 'razorpay_key_id', value: 'rzp_test_EVILKEY999', pin: '000000' })).status === 403, 'changed a key with a wrong PIN');
+  expect(sql(`select value from restaurant_secrets where key='razorpay_key_id'`) === 'rzp_test_ABCDEFGH12', 'key changed after a wrong PIN');
+  expect((await owner.post(`${R}/owner`, { action: 'secret', key: 'receipt_from', value: 'Sudama Kuti <receipts@example.test>', pin: '482915' })).status === 200, 'right PIN refused');
+  expect(Number(sql(`select count(*) from alerts where kind='security'`)) >= before + 2, 'no alert for the wrong PIN and the change');
+});
+await test('a guest who taps Pay online again after paying is not asked to pay twice, and the money is recorded', async () => {
+  const o1 = await g4b.post(`${R}/guest`, { action: 'payOnline', split: 'custom', custom: 10, tipPct: 0 });
+  expect(o1.status === 200, 'first order ' + JSON.stringify(o1.body));
+  // the guest paid in Razorpay, but the phone lost signal before the app heard back
+  gatewayPayments[o1.body.orderId] = [{ id: 'pay_lost1', status: 'captured' }];
+  const o2 = await g4b.post(`${R}/guest`, { action: 'payOnline', split: 'custom', custom: 10, tipPct: 0 });
+  expect(o2.status === 409 && o2.body.error === 'already_paid', 'second try: ' + JSON.stringify(o2.body));
+  expect(sql(`select status||':'||gateway_ref from payments where gateway_order='${o1.body.orderId}'`) === 'paid:pay_lost1', 'earlier payment not recorded');
+});
+await test('an unfinished online payment is kept, so a late Razorpay webhook still settles it', async () => {
+  const o1 = await g4b.post(`${R}/guest`, { action: 'payOnline', split: 'custom', custom: 10, tipPct: 0 });
+  const o2 = await g4b.post(`${R}/guest`, { action: 'payOnline', split: 'custom', custom: 10, tipPct: 0 });
+  expect(o1.status === 200 && o2.status === 200 && o1.body.orderId !== o2.body.orderId, 'retry ' + JSON.stringify(o2.body));
+  expect(sql(`select status from payments where gateway_order='${o1.body.orderId}'`) === 'pending', 'earlier order row was deleted');
+  const body = JSON.stringify({ event: 'payment.captured', payload: { payment: { entity: { id: 'pay_late1', order_id: o1.body.orderId, status: 'captured' } } } });
+  await fetch(`${BASE}/razorpay/sudamakuti`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-razorpay-signature': createHmac('sha256', 'hook-secret-123').update(body).digest('hex') }, body });
+  expect(sql(`select status from payments where gateway_order='${o1.body.orderId}'`) === 'paid', 'late webhook found no payment');
 });
 await test('receipt: guest sees a GST receipt and can email it twice at most', async () => {
   const r = await g4a.post(`${R}/guest`, { action: 'receipt' });
@@ -450,6 +476,25 @@ await test('owner report counts rewards as a discount, not as money in', async (
   expect(r.body.report.rewards === 50 && r.body.report.sales === money && r.body.report.gst > 0, JSON.stringify({ rewards: r.body.report.rewards, sales: r.body.report.sales, money, gst: r.body.report.gst }));
 });
 
+await test('"Paid in full" spends reward points and leaves unfinished online payments alone', async () => {
+  const g5 = dev();
+  const s = await waiter.post(`${R}/staff`, { action: 'seat', tableId: T(5).id, party: 1 });
+  expect((await g5.post(`${R}/guest`, { action: 'join', table: 5, k: T(5).k, code: s.body.code, name: 'Isha' })).status === 200, 'join');
+  const o = await g5.post(`${R}/guest`, { action: 'order', items: [{ id: item('Kadai Paneer').id, portion: 'full', qty: 2, spice: '', note: '', deal: false }] });
+  expect((await waiter.post(`${R}/staff`, { action: 'confirm', orderId: o.body.orderId })).status === 200, 'confirm');
+  expect((await g5.post(`${R}/guest`, { action: 'member', phone: '9000000077' })).status === 200, 'member');
+  sql(`update members set points = 230 where phone='9000000077'`);
+  expect((await g5.post(`${R}/guest`, { action: 'redeem' })).status === 200, 'redeem');
+  const on = await g5.post(`${R}/guest`, { action: 'payOnline', split: 'custom', custom: 30, tipPct: 0 });
+  expect(on.status === 200, 'online ' + JSON.stringify(on.body));
+  expect((await waiter.post(`${R}/staff`, { action: 'cashFull', sessionId: s.body.sessionId })).status === 200, 'cashFull');
+  expect(sql(`select status from payments where gateway_order='${on.body.orderId}'`) === 'pending', 'unfinished online payment was marked paid');
+  expect(sql(`select status from payments where session_id='${s.body.sessionId}' and method='Reward'`) === 'paid', 'reward not settled');
+  expect(Number(sql(`select points from members where phone='9000000077'`)) < 230, 'reward points were not spent');
+  const total = Number(sql(`select coalesce(sum(amount),0) from payments where session_id='${s.body.sessionId}' and status='paid'`));
+  const items = item('Kadai Paneer').price_full * 2;
+  expect(total === Math.round(items * 1.05), `paid ${total} for a bill of ${Math.round(items * 1.05)}`);
+});
 // ---------- brute-force races ----------
 await test('a burst of parallel wrong table codes cannot get more than 5 guesses', async () => {
   const s = await waiter.post(`${R}/staff`, { action: 'seat', tableId: T(3).id, party: 2 });
@@ -464,7 +509,14 @@ await test('a burst of parallel wrong PINs from many addresses is capped for the
   const pins = []; for (let i = 0; i < 80; i++) pins.push(String(100000 + i * 13));
   await Promise.all(pins.map(p => dev().post(`${R}/auth`, { pin: p })));
   const checked = Number(sql(`select count(*) from attempts where kind='login' and not success`)) - before;
-  expect(checked <= 30, `${checked} wrong PINs were checked in one burst`);
+  expect(checked <= 8, `${checked} wrong PINs were checked in one burst`);
+  // the restaurant's own devices still sign in while strangers are paused
+  expect((await owner.post(`${R}/auth`, { pin: '482915' })).status === 200, 'owner tablet locked out during the attack');
+  expect((await dev().post(`${R}/auth`, { pin: '482915' })).status === 429, 'a new device got past the pause');
+});
+await test('a manager PIN must be 6 digits', async () => {
+  expect((await owner.post(`${R}/owner`, { action: 'addStaff', name: 'Mona', role: 'manager', pin: '4321' })).status === 400, 'short manager PIN accepted');
+  expect((await owner.post(`${R}/owner`, { action: 'addStaff', name: 'Mona', role: 'manager', pin: '864213' })).status === 200, '6-digit manager PIN refused');
 });
 
 // ---------- results ----------

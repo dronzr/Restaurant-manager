@@ -66,6 +66,7 @@ export function setCookie(res: NextResponse, name: string, value: string, maxAge
 }
 export const guestCookie = (slug: string) => `g_${slug}`;
 export const staffCookie = (slug: string) => `s_${slug}`;
+export const trustCookie = (slug: string) => `d_${slug}`;
 export const DEVICE_COOKIE = 'zdev';
 export function deviceId(req: NextRequest): { id: string; isNew: boolean } {
   const v = req.cookies.get(DEVICE_COOKIE)?.value;

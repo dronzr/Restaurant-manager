@@ -63,15 +63,18 @@ export function MoreSettingsCards({ slug, s, keys: keys0, webhookUrl, members, t
 }
 
 function KeyRow({ slug, k, label, hint, secret, set, current, onDone, toast }: { slug: string; k: string; label: string; hint: string; secret?: boolean; set: boolean; current?: string; onDone: (f: KeyFlags) => void; toast: (m: string) => void }) {
-  const [v, setV] = useState(''), [busy, setBusy] = useState(false);
+  const [v, setV] = useState(''), [pin, setPin] = useState(''), [busy, setBusy] = useState(false);
+  // changing where money or receipts go needs the manager's own PIN again
+  const pinOk = /^\d{4,6}$/.test(pin);
   const save = async (value: string | null) => {
     setBusy(true);
-    try { const r = await api<{ keys: KeyFlags }>(`/api/r/${slug}/owner`, { action: 'secret', key: k, value }); onDone(r.keys); setV(''); toast(value ? `${label} saved` : `${label} removed`); }
+    try { const r = await api<{ keys: KeyFlags }>(`/api/r/${slug}/owner`, { action: 'secret', key: k, value, pin }); onDone(r.keys); setV(''); setPin(''); toast(value ? `${label} saved` : `${label} removed`); }
     catch (e) { toast(e instanceof Error ? e.message : 'Something went wrong.'); } finally { setBusy(false); }
   };
-  return row(label, hint, <span className="row" style={{ gap: 8 }}>
+  return row(label, hint, <span className="row wrap" style={{ gap: 8 }}>
     <input className="in" style={{ width: 230 }} type={secret ? 'password' : 'text'} autoComplete="off" placeholder={set ? (secret ? '•••••••• saved' : current || 'Saved') : 'Paste here'} value={v} onChange={e => setV(e.target.value.trim())} />
-    <button className="btn pri sm" disabled={busy || !v} onClick={() => save(v)}>Save</button>
-    {set && <button className="btn ghost sm" disabled={busy} onClick={() => save(null)}>Remove</button>}
+    <input className="in" style={{ width: 110 }} type="password" inputMode="numeric" autoComplete="off" aria-label="Your PIN" placeholder="Your PIN" value={pin} onChange={e => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))} />
+    <button className="btn pri sm" disabled={busy || !v || !pinOk} onClick={() => save(v)}>Save</button>
+    {set && <button className="btn ghost sm" disabled={busy || !pinOk} onClick={() => save(null)}>Remove</button>}
   </span>);
 }
