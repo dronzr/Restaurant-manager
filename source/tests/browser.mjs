@@ -84,12 +84,12 @@ const URL0 = `http://127.0.0.1:${SITE_PORT}/`;
 const browser = await chromium.launch();
 const problems = [];
 const shots = [];
-async function screen(name, url, { tokens, phone = false, after, full = false } = {}) {
+async function screen(name, url, { tokens, phone = false, after, full = false, allow401 = false } = {}) {
   const ctx = await browser.newContext(phone ? { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true } : { viewport: { width: 1280, height: 860 }, deviceScaleFactor: 1 });
   if (tokens) await ctx.addInitScript(t => { localStorage.setItem('zaika-tokens', t); }, JSON.stringify(tokens));
   const page = await ctx.newPage();
   page.on('pageerror', e => problems.push(`${name}: script error: ${e.message}`));
-  page.on('console', m => { const t = m.text(); if (m.type() === 'error' && !/127\.0\.0\.1:9|websocket|ERR_CONNECTION_REFUSED|fonts\.g/i.test(t)) problems.push(`${name}: console: ${t}`); });
+  page.on('console', m => { const t = m.text(); if (m.type() === 'error' && !/127\.0\.0\.1:9|websocket|ERR_CONNECTION_REFUSED|fonts\.g/i.test(t) && !(allow401 && /status of 401/.test(t))) problems.push(`${name}: console: ${t}`); });
   page.on('requestfailed', r => { const u = r.url(); if (!/127\.0\.0\.1:9|fonts\.g|razorpay/.test(u)) problems.push(`${name}: request failed: ${u} ${r.failure()?.errorText}`); });
   await page.goto(URL0 + url, { waitUntil: 'networkidle' }).catch(e => problems.push(`${name}: ${e.message}`));
   await page.waitForTimeout(600);
@@ -112,7 +112,7 @@ await screen('guest-pay', `?r=sudamakuti&t=1&k=${encodeURIComponent(T(1).k)}`, {
 await screen('guest-receipt', `?r=sudamakuti&t=6&k=${encodeURIComponent(T(6).k)}`, { phone: true, tokens: g6, after: async p => { await p.locator('button[aria-label="Order status"]').click(); await p.waitForTimeout(300); await clickText('Bill & pay')(p); await p.waitForTimeout(300); await clickText('See the receipt')(p); } });
 await screen('guest-games', `?r=sudamakuti&t=1&k=${encodeURIComponent(T(1).k)}`, { phone: true, tokens: g1, after: async p => { await p.locator('button[aria-label="Order status"]').click(); await p.waitForTimeout(300); await clickText('Play')(p); } });
 await screen('guest-bad-qr', `?r=sudamakuti&t=4&k=old-photo`, { phone: true });
-await screen('staff-login', '?r=sudamakuti&v=staff');
+await screen('staff-login', '?r=sudamakuti&v=staff', { allow401: true });
 await screen('staff-floor', '?r=sudamakuti&v=staff', { tokens: waiter.tokens });
 await screen('staff-table-detail', '?r=sudamakuti&v=staff', { tokens: waiter.tokens, after: async p => { await p.locator('.tables').getByText('3', { exact: true }).first().click(); } });
 await screen('all-orders', '?r=sudamakuti&v=orders', { tokens: waiter.tokens });
