@@ -1,6 +1,8 @@
-import * as esbuild from '/opt/npm-tools/node_modules/esbuild/lib/main.js';
+import * as esbuild from 'esbuild';
 import path from 'node:path';
-const root = '/home/claude/deploy';
+import { fileURLToPath } from 'node:url';
+// Builds from this folder, wherever it is checked out.
+const root = path.dirname(fileURLToPath(import.meta.url));
 const SUPA = 'https://oravurotrlohbjqwbmkn.supabase.co';
 const ANON = 'sb_publishable_ubI3_9UO_IsA2zwrGRXZtg_Nt_ypqcU';
 const alias = (map) => ({ name: 'alias', setup(b) {
@@ -16,7 +18,7 @@ await esbuild.build({ ...common, entryPoints: [path.join(root, 'edge/index.ts')]
     '@supabase/supabase-js': { path: 'npm:@supabase/supabase-js@2.49.4', external: true }, 'jose': { path: 'npm:jose@5.9.6', external: true }, 'bcryptjs': { path: 'npm:bcryptjs@2.4.3', external: true },
     'crypto': { path: 'node:crypto', external: true }, 'zod': { path: 'npm:zod@3.25.76', external: true },
   })], external: ['node:*', 'npm:*'] });
-await esbuild.build({ ...common, entryPoints: [path.join(root, 'web/main.tsx')], outfile: path.join(root, 'out/site/app.js'), platform: 'browser', minify: true, jsx: 'automatic', nodePaths: ['/opt/npm-tools/node_modules'],
+await esbuild.build({ ...common, entryPoints: [path.join(root, 'web/main.tsx')], outfile: path.join(root, 'out/site/app.js'), platform: 'browser', minify: true, jsx: 'automatic',
   define: { 'process.env.NODE_ENV': '"production"', __API_BASE__: JSON.stringify(SUPA + '/functions/v1/api'), __SUPABASE_URL__: JSON.stringify(SUPA), __SUPABASE_ANON__: JSON.stringify(ANON), __DEFAULT_SLUG__: '"sudamakuti"' },
   plugins: [atResolver], external: ['https://*'] });
 import fs from 'node:fs';

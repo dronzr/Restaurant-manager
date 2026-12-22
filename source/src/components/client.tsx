@@ -25,12 +25,13 @@ export async function api<T = Record<string, unknown>>(url: string, body?: unkno
 }
 
 /* ---------- live data: fetch + realtime "changed" pings + polling fallback ---------- */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type RT = { channel(t: string): any; removeChannel(c: any): void };
+// Live-update pings come over Supabase Realtime. The client is bundled into the site (no code loaded from other websites).
+type Chan = { on(type: 'broadcast', filter: { event: string }, cb: () => void): Chan; subscribe(): Chan };
+type RT = { channel(t: string): Chan; removeChannel(c: Chan): unknown };
 let _sb: Promise<RT | null> | null = null;
 function browserClient(): Promise<RT | null> {
-  if (!_sb) _sb = import(/* @vite-ignore */ 'https://esm.sh/@supabase/supabase-js@2.49.4?bundle')
-    .then((m: { createClient: (u: string, k: string, o: unknown) => RT }) => m.createClient(__SUPABASE_URL__, __SUPABASE_ANON__, { auth: { persistSession: false } }))
+  if (!_sb) _sb = import('@supabase/realtime-js')
+    .then(m => new m.RealtimeClient(__SUPABASE_URL__.replace(/^http/, 'ws') + '/realtime/v1', { params: { apikey: __SUPABASE_ANON__ } }) as unknown as RT)
     .catch(() => null);
   return _sb;
 }

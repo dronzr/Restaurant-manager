@@ -13,7 +13,7 @@ export class NextRequest extends Request {
 }
 export class NextResponse extends Response {
   private _set: Record<string, string> = {};
-  cookies: { set(name: string, value: string, opts?: { maxAge?: number }): void };
+  cookies: { set(name: string, value: string, opts?: { maxAge?: number; httpOnly?: boolean; secure?: boolean; sameSite?: string; path?: string }): void };
   constructor(body?: BodyInit | null, init?: ResponseInit) {
     super(body, init);
     this.cookies = { set: (name, value, opts) => { this._set[name] = opts && opts.maxAge === 0 ? '' : value; this.headers.set('x-zaika-set-tokens', JSON.stringify(this._set)); } };
