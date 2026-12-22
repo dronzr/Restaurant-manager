@@ -5,7 +5,8 @@
   "scripts": {
     "build": "node build.mjs",
     "test": "node --experimental-transform-types --no-warnings --import ./tests/register.mjs tests/e2e.mjs",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:browser": "node --experimental-transform-types --no-warnings --import ./tests/register.mjs tests/browser.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.49.4",
@@ -22,6 +23,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "pg": "^8.23.1",
+    "playwright": "1.49",
     "typescript": "5.7"
   }
 }

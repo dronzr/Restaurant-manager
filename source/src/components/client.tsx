@@ -126,7 +126,7 @@ export function PinLogin({ slug, name, note, onDone }: { slug: string; name: str
   );
 }
 
-const VIEWS: [string, string, Role[]][] = [['staff', 'Floor', ['waiter', 'manager']], ['stock', 'Menu stock', ['waiter', 'manager']], ['kitchen', 'Kitchen', ['kitchen', 'manager']], ['owner', 'Owner', ['manager']]];
+const VIEWS: [string, string, Role[]][] = [['staff', 'Floor', ['waiter', 'manager']], ['orders', 'All orders', ['waiter', 'manager', 'kitchen']], ['stock', 'Menu stock', ['waiter', 'manager']], ['kitchen', 'Kitchen', ['kitchen', 'manager']], ['owner', 'Owner', ['manager']]];
 export async function signOut(slug: string) { await api(`/api/r/${slug}/auth`, undefined, 'DELETE').catch(() => null); location.href = `?r=${slug}&v=staff`; }
 export function StaffTop({ slug, me, name, current }: { slug: string; me: { name: string; role: Role }; name: string; current: string }) {
   const views = VIEWS.filter(v => v[2].includes(me.role));

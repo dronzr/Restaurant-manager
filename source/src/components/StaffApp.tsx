@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import { StaffGate, StaffTop, api, useNow, useToast } from './client';
 import { Av, Icon, Modal, TBadge, Toggle, Veg } from './ui';
+import { SoundButton, useAlertOn, useSound } from './alerts';
 import { CATEGORY_ORDER, clock, rs, stationName, type Order, type Role } from '@/lib/shared';
 
 type Sess = {
@@ -15,7 +16,7 @@ type Data = {
   me: { name: string; role: Role }; restaurant: { name: string }; topics: string[]; tables: TableView[];
   alerts: { id: string; kind: string; message: string; created_at: string; table: number; locked: boolean; table_id: string | null }[];
   calls: { id: string; table: number; reason: string; note: string; created_at: string; ack_by: string | null; name: string }[];
-  pending: Order[]; ready: Order[]; cash: { id: string; table: number; name: string; amount: number; tip: number; method: string; session_id: string }[];
+  pending: Order[]; ready: Order[]; cash: { id: string; table: number; name: string; amount: number; tip: number; method: string; session_id: string; phone: string | null }[];
   stock: { id: string; name: string; category: string; station: string; sold_out: boolean; price: number; veg: boolean }[];
 };
 // colour strip, label
@@ -49,18 +50,23 @@ function Floor({ slug, d, reload }: { slug: string; d: Data; reload: () => Promi
   const openT = d.tables.find(t => t.id === open) || null;
   const count = d.alerts.length + d.calls.length + d.pending.length + d.ready.length + d.cash.length;
   const qi = (n: number | string, c: string) => <TBadge n={n} c={c} s={44} />;
+  const sound = useSound();
+  useAlertOn(d.pending.map(o => o.id), sound.on, 'New order', n => `${n} new order${n > 1 ? 's' : ''} to check`);
+  useAlertOn(d.calls.map(c => c.id), sound.on, 'Waiter call', n => `${n} table${n > 1 ? 's' : ''} asking for a waiter`, 'call');
+  useAlertOn(d.ready.map(o => o.id), sound.on, 'Food ready', n => `${n} order${n > 1 ? 's' : ''} ready to serve`);
+  useAlertOn(d.cash.map(c => c.id), sound.on, 'Payment to check', n => `${n} payment${n > 1 ? 's' : ''} to confirm`);
   return <div className="floor">
     <aside className="todo" aria-label="To do">
-      <div className="row between"><h2 className="h2">To do</h2>{count > 0 && <span className="pill" style={{ background: 'var(--r)', color: '#fff', minWidth: 26, justifyContent: 'center' }}>{count}</span>}</div>
+      <div className="row between"><h2 className="h2 row" style={{ gap: 8 }}>To do{count > 0 && <span className="pill" style={{ background: 'var(--r)', color: '#fff', minWidth: 26, justifyContent: 'center' }}>{count}</span>}</h2><SoundButton s={sound} /></div>
       {!count && <div className="box col center" style={{ padding: 24 }}><Icon n="check" s={28} c="#0E7A5A" w={3} /><b>All caught up</b><span className="sm mut">New orders, calls and payments show up here.</span></div>}
       {d.calls.map(c => <div key={c.id} className="qitem r"><div className="row">{qi(c.table, '#D93F3F')}<div className="col grow" style={{ gap: 1 }}><b>{c.reason === 'Bring the bill' ? 'Wants the bill' : `Needs ${c.reason.toLowerCase()}`}</b><span className="sm" style={{ color: 'var(--rt)' }}>{c.name} · {since(now, c.created_at)}{c.note ? ` · “${c.note}”` : ''}</span></div>
         {c.ack_by ? <button className="btn ghost sm" onClick={() => act({ action: 'callDone', callId: c.id })}>Done</button> : <button className="btn red sm" onClick={() => act({ action: 'callAck', callId: c.id }, 'The table can see you are coming')}>On my way</button>}</div>
         {c.ack_by && <span className="xs" style={{ color: 'var(--rt)' }}>{c.ack_by} is going</span>}</div>)}
-      {d.pending.map(o => { const total = o.items.reduce((s, i) => s + i.qty * i.unit_price, 0); return <div key={o.id} className="qitem g"><div className="row">{qi(o.table_number || '', '#0E7A5A')}<div className="col grow" style={{ gap: 1 }}><b>New order · {rs(total)}</b><span className="sm mut">{o.guest_name} · {since(now, o.created_at)}</span></div></div>
+      {d.pending.map(o => { const total = o.items.reduce((s, i) => s + i.qty * i.unit_price, 0); return <div key={o.id} className="qitem g"><div className="row">{qi(o.table_number || '', '#0E7A5A')}<div className="col grow" style={{ gap: 1 }}><b>New order{o.number ? ` #${o.number}` : ''} · {rs(total)}</b><span className="sm mut">{o.guest_name} · {since(now, o.created_at)}</span></div></div>
         <div className="col" style={{ gap: 4, paddingLeft: 4 }}>{o.items.map(i => <span key={i.id} className="sm">{i.qty}× {i.name}{i.portion === 'half' ? ' (Half)' : ''}{i.spice_pref ? <> · <b>{i.spice_pref}</b></> : null}{i.note && <span style={{ color: 'var(--sd)', display: 'block' }}>“{i.note}”</span>}</span>)}</div>
         <div className="row" style={{ gap: 8 }}><button className="btn ghost sm" onClick={() => act({ action: 'reject', orderId: o.id }, 'Order sent back. Please go to the table.')}>Reject</button><button className="btn pri sm grow" onClick={() => act({ action: 'confirm', orderId: o.id }, 'Sent to the kitchen')}>Send to kitchen</button></div></div>; })}
-      {d.ready.map(o => <div key={o.id} className="qitem"><div className="row">{qi(o.table_number || '', '#15181D')}<div className="col grow" style={{ gap: 1 }}><b>Pick up from {[...new Set(o.items.filter(i => i.status === 'ready').map(i => stationName(i.station)))].join(' & ')}</b><span className="sm mut">{o.items.filter(i => i.status === 'ready').map(i => `${i.qty}× ${i.name}`).join(', ')}</span></div><button className="btn ghost sm" onClick={() => act({ action: 'served', orderId: o.id })}>Served</button></div></div>)}
-      {d.cash.map(c => <div key={c.id} className="qitem s"><div className="row">{qi(c.table, '#F5A524')}<div className="col grow" style={{ gap: 1 }}><b>{c.method === 'Cash' ? 'Collect cash' : `Check ${c.method} received`} · {rs(c.amount + c.tip)}</b><span className="sm" style={{ color: 'var(--st)' }}>{c.name}{c.tip ? ` · incl. ${rs(c.tip)} tip` : ''}</span></div><button className="btn ghost sm" onClick={() => act({ action: 'payNo', paymentId: c.id }, 'Payment removed')}>Not received</button><button className="btn dark sm" onClick={() => act({ action: 'cashOk', paymentId: c.id }, 'Payment confirmed')}>{c.method === 'Cash' ? 'Collected' : 'Received'}</button></div></div>)}
+      {d.ready.map(o => <div key={o.id} className="qitem"><div className="row">{qi(o.table_number || '', '#15181D')}<div className="col grow" style={{ gap: 1 }}><b>{o.number ? `#${o.number} · ` : ''}Pick up from {[...new Set(o.items.filter(i => i.status === 'ready').map(i => stationName(i.station)))].join(' & ')}</b><span className="sm mut">{o.items.filter(i => i.status === 'ready').map(i => `${i.qty}× ${i.name}`).join(', ')}</span></div><button className="btn ghost sm" onClick={() => act({ action: 'served', orderId: o.id })}>Served</button></div></div>)}
+      {d.cash.map(c => <div key={c.id} className="qitem s"><div className="row">{qi(c.table, '#F5A524')}<div className="col grow" style={{ gap: 1 }}><b>{c.method === 'Cash' ? 'Collect cash' : c.method === 'Reward' ? 'Reward discount' : `Check ${c.method} received`} · {rs(c.amount + c.tip)}</b><span className="sm" style={{ color: 'var(--st)' }}>{c.name}{c.tip ? ` · incl. ${rs(c.tip)} tip` : ''}{c.phone ? ` · ask for the number ending ${c.phone.slice(-4)}` : ''}</span></div><button className="btn ghost sm" onClick={() => act({ action: 'payNo', paymentId: c.id }, 'Payment removed')}>Not received</button><button className="btn dark sm" onClick={() => act({ action: 'cashOk', paymentId: c.id }, 'Payment confirmed')}>{c.method === 'Cash' ? 'Collected' : c.method === 'Reward' ? 'Apply' : 'Received'}</button></div></div>)}
       {d.alerts.map(a => <div key={a.id} className={`qitem ${a.kind === 'security' ? 's' : 'r'}`}><div className="row" style={{ alignItems: 'flex-start' }}><Icon n={a.kind === 'security' ? 'shield' : 'star'} s={20} c={a.kind === 'security' ? '#B7791F' : '#D93F3F'} /><span className="sm grow" style={{ lineHeight: '19px' }}>{a.message}</span></div>
         <div className="row" style={{ gap: 8, justifyContent: 'flex-end' }}>{a.locked && <button className="btn dark sm" onClick={() => { const t = d.tables.find(x => x.id === a.table_id); if (t?.session) act({ action: 'unlock', sessionId: t.session.id }, 'Table unlocked'); }}>Unlock table</button>}<button className="btn ghost sm" onClick={() => act({ action: 'dismiss', alertId: a.id })}>Dismiss</button></div></div>)}
     </aside>

@@ -37,3 +37,46 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+  browser:
+    name: Every screen in a real browser
+    needs: test
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: source
+    env:
+      PGHOST: localhost
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: source/package-lock.json
+      - run: sudo apt-get update -q && sudo apt-get install -yq postgresql-client
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Build the site against the test server
+        run: npm run build
+        env:
+          RM_API_BASE: http://127.0.0.1:8790/functions/v1/api
+          RM_SUPABASE_URL: http://127.0.0.1:9
+      - run: npm run test:browser
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: source/tests/shots
+          retention-days: 14

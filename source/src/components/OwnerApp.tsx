@@ -3,10 +3,11 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { StaffGate, api, signOut, useToast } from './client';
 import { qrDataUrl } from './qr';
 import { DishPic, Icon, Plate, Toggle, Veg } from './ui';
+import { MoreSettingsCards, type KeyFlags, type MoreSettings } from './OwnerMore';
 import { ALLERGENS, CATEGORY_ORDER, ROLES, STATIONS, clock, mins, rs, spiceLabel, stationName, type MenuItem, type Role } from '@/lib/shared';
 
 type Report = {
-  from: number; to: number; sales: number; tips: number; visits: number; guests: number; orders: number; avgBill: number; avgKitchenMs: number; avgRating: number | null;
+  from: number; to: number; sales: number; rewards?: number; gst?: number; tips: number; visits: number; guests: number; orders: number; avgBill: number; avgKitchenMs: number; avgRating: number | null;
   byDay: Record<string, number>; byHour: Record<string, number>; dishes: Record<string, { qty: number; revenue: number }>; methods: Record<string, number>; splitTables: number;
   likes: Record<string, { up: number; down: number }>;
   history: { id: string; table: number; party: number; opened_at: string; closed_at: string | null; total: number; paid: number; items: { name: string; qty: number; price: number; guest: string }[]; payments: { amount: number; tip: number; method: string; status: string }[]; reviews: { stars: number; tags: string[]; comment: string; name: string }[] }[];
@@ -17,7 +18,7 @@ type Data = {
   me: { name: string; role: Role }; restaurant: { name: string }; topics: string[];
   report?: Report; live?: { openTables: number; calls: number }; board?: BoardRow[]; prize?: { prize: string; time: string } | null; alerts?: { id: string; kind: string; message: string; created_at: string }[];
   menu?: MenuItem[]; tables?: { id: string; number: number; seats: number; url: string; seated: boolean }[]; staff?: { id: string; name: string; role: Role; lastSeat: string | null }[];
-  settings?: Settings; openTables?: number;
+  settings?: Settings & MoreSettings; openTables?: number; keys?: KeyFlags; webhookUrl?: string; members?: number;
 };
 type Section = 'overview' | 'reports' | 'menu' | 'tables' | 'staff' | 'settings';
 const NAV: [Section, string, string][] = [['overview', 'Overview', 'home'], ['reports', 'Reports', 'chart'], ['menu', 'Menu', 'menu'], ['tables', 'Tables & QR codes', 'qr'], ['staff', 'Staff', 'users'], ['settings', 'Settings', 'gear']];
@@ -34,8 +35,10 @@ export default function OwnerApp({ slug }: { slug: string }) {
       <nav className="onav" aria-label="Owner sections">
         <span className="hf brandn" style={{ fontSize: 20, fontWeight: 800, padding: '0 10px 18px' }}>{d.restaurant.name}</span>
         {NAV.map(([k, l, i]) => <a key={k} href={`?r=${slug}&v=owner&s=${k}`} className={sec === k ? 'on' : ''} onClick={e => { e.preventDefault(); go(k); }}><Icon n={i} s={18} />{l}</a>)}
+        <a href={`?r=${slug}&v=orders`}><Icon n="list" s={18} />All orders</a>
         <a href={`?r=${slug}&v=staff`}><Icon n="table" s={18} />Floor</a>
         <a href={`?r=${slug}&v=kitchen`}><Icon n="cutlery" s={18} />Kitchen</a>
+        <a href={`?r=${slug}&v=display`} target="_blank" rel="noopener"><Icon n="tv" s={18} />Waiting display</a>
         <span className="me col" style={{ marginTop: 'auto', padding: '12px 10px 0', borderTop: '1px solid var(--line2)', gap: 2 }}><b className="sm">{d.me.name}</b><span className="xs mut">{ROLES[d.me.role]} · <button className="xs" style={{ color: 'var(--g)', textDecoration: 'underline' }} onClick={() => signOut(slug)}>Sign out</button></span></span>
       </nav>
       <main className="omain">
@@ -44,7 +47,7 @@ export default function OwnerApp({ slug }: { slug: string }) {
         {sec === 'menu' && d.menu && <Menu slug={slug} menu={d.menu} reload={reload} />}
         {sec === 'tables' && d.tables && <Tables slug={slug} tables={d.tables} reload={reload} />}
         {sec === 'staff' && d.staff && <Staff slug={slug} staff={d.staff} reload={reload} />}
-        {sec === 'settings' && d.settings && <SettingsPage slug={slug} s={d.settings} menu={d.menu || []} open={d.openTables || 0} reload={reload} />}
+        {sec === 'settings' && d.settings && <SettingsPage slug={slug} s={d.settings} menu={d.menu || []} open={d.openTables || 0} reload={reload} more={{ keys: d.keys!, webhookUrl: d.webhookUrl || '', members: d.members || 0 }} />}
         {!(d.report || d.menu || d.tables || d.staff || d.settings) && <div className="spin" />}
       </main>
     </div>}</StaffGate>;
@@ -112,7 +115,7 @@ function Reports({ r, range, setRange }: { r: Report; range: string; setRange: (
   const span = `${new Date(r.from + 1).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} – ${new Date(Math.min(r.to, Date.now())).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}`;
   return <>
     <Header title="Reports" sub={`${span} · Indian time`}><div className="seg">{[['today', 'Today'], ['yesterday', 'Yesterday'], ['week', '7 days'], ['month', '30 days'], ['all', 'All']].map(([k, l]) => <button key={k} className={range === k ? 'on' : ''} onClick={() => setRange(k)}>{l}</button>)}</div><button className="btn ghost sm" onClick={csv}><Icon n="copy" s={16} />Copy CSV</button></Header>
-    <div className="kpis"><Kpi l="Sales" v={rs(r.sales)} sub="Paid, before tips" /><Kpi l="Orders" v={r.orders} sub={`${r.visits} visits`} /><Kpi l="Average bill" v={rs(r.avgBill)} /><Kpi l="Tips for staff" v={rs(r.tips)} /><Kpi l="Average rating" v={r.avgRating ? <>{r.avgRating.toFixed(1)} <span style={{ color: '#F5A524', fontSize: 20 }}>★</span></> : '—'} /></div>
+    <div className="kpis"><Kpi l="Sales" v={rs(r.sales)} sub="Paid, before tips" /><Kpi l="Orders" v={r.orders} sub={`${r.visits} visits`} /><Kpi l="Average bill" v={rs(r.avgBill)} /><Kpi l="Tips for staff" v={rs(r.tips)} />{r.gst ? <Kpi l="GST on bills" v={rs(r.gst)} sub="CGST + SGST" /> : null}{r.rewards ? <Kpi l="Rewards used" v={rs(r.rewards)} sub="Discounts from points" /> : null}<Kpi l="Average rating" v={r.avgRating ? <>{r.avgRating.toFixed(1)} <span style={{ color: '#F5A524', fontSize: 20 }}>★</span></> : '—'} /></div>
     <div className="grid2">
       <section className="card"><div className="row between"><h2 className="h3">Sales by day</h2></div><div style={{ marginTop: 16 }}><Bars data={days} /></div></section>
       <section className="card"><h2 className="h3">How people paid</h2>
@@ -292,7 +295,10 @@ function Staff({ slug, staff, reload }: { slug: string; staff: NonNullable<Data[
 }
 
 /* ---------------- settings ---------------- */
-function SettingsPage({ slug, s, menu, open, reload }: { slug: string; s: Settings; menu: MenuItem[] | { id: string; name: string }[]; open: number; reload: () => Promise<void> }) {
+function SettingsPage({ slug, s: s0, menu, open, reload, more }: { slug: string; s: Settings & MoreSettings; menu: MenuItem[] | { id: string; name: string }[]; open: number; reload: () => Promise<void>; more: { keys: KeyFlags; webhookUrl: string; members: number } }) {
+  const { gstin, gst_rate, gst_included, receipt_note, phone, rewards_on, points_per_10, reward_points, reward_value, display_on, ...s1 } = s0;
+  const s = s1 as Settings;
+  const moreS: MoreSettings = { gstin, gst_rate, gst_included, receipt_note, phone, rewards_on, points_per_10, reward_points, reward_value, display_on };
   const { act, toast } = useOwnerAct(slug, reload);
   const [f, setF] = useState<Settings>(s), [busy, setBusy] = useState(false), [closeArm, setCloseArm] = useState(false);
   useEffect(() => { setF(s); }, [JSON.stringify(s)]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -323,7 +329,7 @@ function SettingsPage({ slug, s, menu, open, reload }: { slug: string; s: Settin
           {row('Pause games when food arrives', 'Shows a “Your food is here” message over the game', <Toggle on={f.pause_on_food} onChange={v => set({ pause_on_food: v })} label="Pause games when food arrives" />)}
         </>}
       </div></section>
-      <section className="card col" style={{ gap: 10 }}><div className="row" style={{ gap: 12 }}><h2 className="h3">Payments</h2><span className="pill s">Not connected</span></div><p className="sm mut" style={{ lineHeight: '21px' }}>Right now guests mark their share as paid, and staff collect the money as usual (UPI QR at the counter, card or cash). Connecting a payment gateway such as Razorpay would let guests pay in the app, with money going straight to your bank account.</p></section>
+      <MoreSettingsCards slug={slug} s={moreS} keys={more.keys} webhookUrl={more.webhookUrl} members={more.members} toast={toast.show} reload={reload} />
       <section className="card" style={{ borderColor: '#F3C4C4' }}><h2 className="h3">End of day</h2>
         {row('Close all open tables', `${open} table${open === 1 ? ' is' : 's are'} open. Unpaid amounts stay in Reports as due.`, closeArm ? <span className="row" style={{ gap: 8 }}><button className="btn ghost sm" onClick={() => setCloseArm(false)}>Cancel</button><button className="btn red sm" onClick={async () => { await act({ action: 'closeAll' }, 'All tables closed'); setCloseArm(false); }}>Close {open} tables</button></span> : <button className="btn danger sm" disabled={!open} onClick={() => setCloseArm(true)}>Close all</button>)}</section>
     </div>

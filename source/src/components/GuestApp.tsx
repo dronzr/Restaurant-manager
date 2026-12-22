@@ -3,22 +3,24 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, useLive, useNow, useToast } from './client';
 import { Av, Badge, DishPic, Icon, Plate, Sheet, Spinner, Veg } from './ui';
 import GuestGames, { ChallengeInvite, type GamesData } from './GuestGames';
-import { CALL_REASONS, PAY_METHODS, REVIEW_TAGS, STATIONS, clock, rs, spiceLabel, type MenuItem, type Order } from '@/lib/shared';
+import { GstLines, ReceiptScreen, RewardsCard, payOnline, type Gst, type Rewards } from './GuestExtras';
+import { CALL_REASONS, REVIEW_TAGS, STATIONS, clock, rs, spiceLabel, type MenuItem, type Order } from '@/lib/shared';
 
 export type Rest = {
   name: string; tagline: string; address: string; wifi: { ssid: string; pass: string } | null; deal: { name: string; price: number; usual: number } | null;
   games: string[]; challenges: boolean; prize: string; prizeTime: string; pauseOnFood: boolean; googleReview: string;
 };
 type BillItem = Order['items'][number] & { guest_id: string; guest_name: string };
-type Bill = { items: BillItem[]; total: number; paid: number; remaining: number; mine: number; myPaid: number; guestCount: number; billRequested: boolean };
+type Bill = { items: BillItem[]; total: number; gst?: Gst; paid: number; remaining: number; mine: number; myPaid: number; guestCount: number; billRequested: boolean; pending?: boolean };
 type Data = {
   mode: 'joined' | 'browse' | 'bad_qr' | 'no_table' | 'ended' | 'removed'; restaurant: Rest; menu?: MenuItem[]; table?: { number: number };
   tableOpen?: boolean; locked?: boolean; ended?: 'closed' | 'removed' | null; me?: { id: string; name: string; color: string };
   guests?: { id: string; name: string; color: string }[]; orders?: Order[]; bill?: Bill; call?: { reason: string; note: string; ack_by: string | null } | null;
   staffChecks?: boolean; topics?: string[]; now?: number; games?: GamesData | null;
+  rewards?: Rewards; online?: boolean; emailReceipts?: boolean;
 };
 type CartLine = { k: string; id: string; name: string; portion: 'full' | 'half'; qty: number; price: number; spice: string; note: string; deal: boolean };
-type Step = 'menu' | 'cart' | 'status' | 'pay' | 'paid' | 'review' | 'thanks' | 'games';
+type Step = 'menu' | 'cart' | 'status' | 'pay' | 'paid' | 'review' | 'thanks' | 'games' | 'receipt';
 type DishDraft = { id: string; portion: 'full' | 'half'; qty: number; spice: string; note: string; deal: boolean };
 
 const rid = () => Math.random().toString(36).slice(2, 10);
@@ -210,13 +212,25 @@ export default function GuestApp({ slug, table, k }: { slug: string; table: numb
     </>;
   } else if (joined && step === 'pay') {
     body = <PayScreen b={data.bill!} me={data.me!} table={data.table?.number || table} R={R} pendingOrders={orders.some(o => o.status === 'pending')} busy={busy} err={err}
-      onBack={() => setStep('status')} onRate={() => setStep('review')}
-      onPay={(body) => run(async () => { const r = await post<{ amount: number; tip: number; method: string }>({ action: 'pay', ...body }); setLastPay({ ...r, at: Date.now() }); setStep('paid'); await reload(); })} />;
+      online={!!data.online} rewards={data.rewards || null}
+      onBack={() => setStep('status')} onRate={() => setStep('review')} onReceipt={() => setStep('receipt')}
+      onRedeem={() => run(async () => { const r = await post<{ amount: number }>({ action: 'redeem' }); toast.show(`₹${r.amount} reward sent to staff to confirm`); await reload(); })}
+      onPay={(body) => run(async () => {
+        if (body.method === 'Online') {
+          const { method: _m, ...rest } = body; void _m;
+          const r = await payOnline(slug, rest, data.table?.number || table);
+          if (!r) return;
+          setLastPay({ amount: r.amount, tip: 0, method: 'Online', at: Date.now() }); setStep('paid'); await reload(); return;
+        }
+        const r = await post<{ amount: number; tip: number; method: string }>({ action: 'pay', ...body }); setLastPay({ ...r, at: Date.now() }); setStep('paid'); await reload();
+      })} />;
+  } else if (joined && step === 'receipt') {
+    body = <ReceiptScreen slug={slug} canEmail={!!data.emailReceipts} onBack={() => setStep(lastPay ? 'paid' : 'pay')} />;
   } else if (joined && step === 'paid' && lastPay) {
     const b = data.bill!;
     body = <div className="pbody" style={{ paddingTop: 36 }}>
       <div className="col center" style={{ gap: 8 }}><span style={{ width: 76, height: 76, borderRadius: '50%', background: 'var(--g)', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 0 0 10px #E7F4EF', animation: 'pop .4s' }}><Icon n="check" s={38} c="#fff" w={3} /></span>
-        <span className="mut" style={{ marginTop: 12 }}>{lastPay.method === 'Cash' ? 'A waiter is coming to collect' : 'Waiting for staff to confirm'}</span><span className="hf" style={{ fontSize: 36, fontWeight: 800 }}>{rs(lastPay.amount + lastPay.tip)}</span></div>
+        <span className="mut" style={{ marginTop: 12 }}>{lastPay.method === 'Online' ? 'Payment successful' : lastPay.method === 'Cash' ? 'A waiter is coming to collect' : 'Waiting for staff to confirm'}</span><span className="hf" style={{ fontSize: 36, fontWeight: 800 }}>{rs(lastPay.amount + lastPay.tip)}</span></div>
       <div className="box col" style={{ gap: 10 }}>
         <div className="kv"><span>Your items</span><span>{rs(lastPay.amount)}</span></div>
         {lastPay.tip > 0 && <div className="kv"><span>Tip for the staff</span><span>{rs(lastPay.tip)}</span></div>}
@@ -224,8 +238,8 @@ export default function GuestApp({ slug, table, k }: { slug: string; table: numb
         <div className="kv"><span>Table · time</span><span>Table {data.table?.number} · {clock(lastPay.at)}</span></div>
         <div className="kv dash"><span>Still to pay at this table</span><b>{b.remaining > 0 ? rs(b.remaining) : 'Nothing, all paid'}</b></div>
       </div>
-      {lastPay.method !== 'Cash' && <span className="xs mut center">Please pay at the counter. Staff will confirm once they see the money.</span>}
-      <div className="col" style={{ marginTop: 'auto', gap: 10 }}><button className="btn pri lg full" onClick={() => setStep('review')}>Rate your meal</button><button className="btn ghost full" onClick={() => setStep('status')}>Back to the table</button></div>
+      {lastPay.method !== 'Cash' && lastPay.method !== 'Online' && <span className="xs mut center">Please pay at the counter. Staff will confirm once they see the money.</span>}
+      <div className="col" style={{ marginTop: 'auto', gap: 10 }}><button className="btn pri lg full" onClick={() => setStep('review')}>Rate your meal</button><div className="row" style={{ gap: 10 }}><button className="btn ghost grow" onClick={() => setStep('receipt')}><Icon n="receipt" s={18} />Receipt</button><button className="btn ghost grow" onClick={() => setStep('status')}>Back to the table</button></div></div>
     </div>;
   } else if (joined && step === 'review') {
     body = <Review items={data.bill?.items || []} meId={data.me!.id} table={data.table?.number || table} name={R.name} busy={busy} err={err} onBack={() => setStep(lastPay ? 'paid' : 'status')}
@@ -234,9 +248,10 @@ export default function GuestApp({ slug, table, k }: { slug: string; table: numb
     const stars = load(`stars-${slug}`, 0);
     body = <div className="pbody" style={{ paddingTop: 40, gap: 18 }}>
       <div className="col center" style={{ gap: 6 }}><h1 className="hf" style={{ fontSize: 30, fontWeight: 800 }}>Thank you, {data.me?.name}!</h1><span className="mut">We hope to see you again at {R.name}</span></div>
+      <RewardsCard slug={slug} rewards={data.rewards || null} earned={data.rewards ? Math.floor((data.bill?.myPaid || 0) / 10) * data.rewards.perTen : 0} onSaved={() => { toast.show('Your points are saved'); reload(); }} />
       {R.googleReview && stars >= 4 && <div className="card row"><span className="col grow" style={{ gap: 2 }}><b>Enjoyed it? Tell others</b><span className="sm mut">Post your review on Google too</span></span><a className="btn ghost sm" href={R.googleReview} target="_blank" rel="noopener noreferrer">Post</a></div>}
       {R.address && <div className="box row sm" style={{ gap: 8 }}><Icon n="pin" s={18} c="#0E7A5A" /><span>{R.address}</span></div>}
-      <div style={{ marginTop: 'auto' }} className="col"><button className="btn dark lg full" onClick={() => setStep('status')}>Done</button></div>
+      <div style={{ marginTop: 'auto', gap: 10 }} className="col"><button className="btn ghost full" onClick={() => setStep('receipt')}><Icon n="receipt" s={18} />View receipt</button><button className="btn dark lg full" onClick={() => setStep('status')}>Done</button></div>
     </div>;
   } else {
     /* ---------- menu ---------- */
@@ -342,8 +357,11 @@ function CallSheet({ current, busy, onClose, onCall }: { current: { reason: stri
 }
 
 /* ---------------- pay ---------------- */
-function PayScreen({ b, me, table, R, pendingOrders, busy, err, onBack, onPay, onRate }: { b: Bill; me: { id: string; name: string }; table: number; R: Rest; pendingOrders: boolean; busy: boolean; err: string; onBack: () => void; onPay: (body: Record<string, unknown>) => void; onRate: () => void }) {
-  const [split, setSplit] = useState<'mine' | 'equal' | 'custom'>('mine'), [custom, setCustom] = useState(''), [tip, setTip] = useState<0 | 5 | 10 | 15>(10), [method, setMethod] = useState('UPI');
+function PayScreen({ b, me, table, R, pendingOrders, busy, err, online, rewards, onBack, onPay, onRate, onReceipt, onRedeem }: { b: Bill; me: { id: string; name: string }; table: number; R: Rest; pendingOrders: boolean; busy: boolean; err: string; online: boolean; rewards: Rewards; onBack: () => void; onPay: (body: Record<string, unknown>) => void; onRate: () => void; onReceipt: () => void; onRedeem: () => void }) {
+  const [split, setSplit] = useState<'mine' | 'equal' | 'custom'>('mine'), [custom, setCustom] = useState(''), [tip, setTip] = useState<0 | 5 | 10 | 15>(10), [method, setMethod] = useState(online ? 'Online' : 'UPI');
+  void R;
+  const methods: [string, string][] = [...(online ? [['Online', 'UPI apps or card, paid now'] as [string, string]] : []), ['UPI', online ? 'Scan the counter QR' : 'GPay, PhonePe, Paytm'], ['Card', 'At the counter'], ['Cash', 'A waiter will come']];
+  const canRedeem = !!rewards?.member && rewards.member.points >= rewards.need;
   const base = split === 'mine' ? b.mine - b.myPaid : split === 'equal' ? b.total / Math.max(1, b.guestCount) - b.myPaid : Number(custom) || 0;
   const amount = Math.max(0, Math.min(b.remaining, Math.round(base))), tipAmt = Math.round(amount * tip / 100);
   const others = [...new Set(b.items.filter(i => i.guest_id !== me.id).map(i => i.guest_name))];
@@ -356,17 +374,21 @@ function PayScreen({ b, me, table, R, pendingOrders, busy, err, onBack, onPay, o
           <div className="card col" style={{ gap: 10, padding: 16 }}>{b.items.map(i => { const mine = i.guest_id === me.id; const on = split === 'equal' || (split === 'mine' && mine); return <div key={i.id} className="row sm" style={{ gap: 10 }}>
             <span style={{ width: 20, height: 20, borderRadius: 6, background: on ? 'var(--g)' : '#fff', border: on ? 0 : '1.5px solid #C9CDD4', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>{on && <Icon n="check" s={13} c="#fff" w={3} />}</span>
             <span className="grow ell" style={{ color: on ? 'var(--ink)' : 'var(--mut)' }}>{i.name}{i.qty > 1 ? ` ×${i.qty}` : ''} <span className="mut">· {mine ? 'you' : i.guest_name}</span></span><span style={{ color: on ? 'var(--ink)' : 'var(--mut)' }}>{rs(i.unit_price * i.qty)}</span></div>; })}
+            <GstLines g={b.gst} />
             {b.paid > 0 && <div className="kv dash"><span>Already paid</span><span style={{ color: 'var(--g)' }}>{rs(b.paid)}</span></div>}
             <span className="xs mut">{split === 'equal' ? `The total is split between ${b.guestCount} people.` : split === 'mine' ? 'You pay for what you ordered.' : 'Pay any amount up to what is left.'}</span>
             {split === 'custom' && <input className="in" inputMode="numeric" placeholder={`Amount in ₹ (up to ${rs(b.remaining)})`} value={custom} onChange={e => setCustom(e.target.value.replace(/\D/g, '').slice(0, 7))} />}</div>
           <div className="col" style={{ gap: 8 }}><b className="sm">Add a tip for the staff</b><div className="row" style={{ gap: 8 }}>{([0, 5, 10, 15] as const).map(t => <button key={t} className={`opt ${tip === t ? 'right' : ''}`} style={{ justifyContent: 'center', minHeight: 48, fontWeight: tip === t ? 700 : 500 }} onClick={() => setTip(t)}>{t ? `${t}%` : 'None'}</button>)}</div></div>
-          <div className="col" style={{ gap: 8 }}><b className="sm">Pay with</b><div className="card" style={{ padding: '4px 16px' }}>{PAY_METHODS.map((pm, i) => <button key={pm} className="row" style={{ width: '100%', padding: '14px 0', borderTop: i ? '1px solid var(--line2)' : 0 }} onClick={() => setMethod(pm)} aria-pressed={method === pm}>
-            <span style={{ width: 20, height: 20, borderRadius: '50%', border: method === pm ? '6px solid var(--g)' : '2px solid #C9CDD4', boxSizing: 'border-box' }} /><b className="grow" style={{ textAlign: 'left' }}>{pm}</b><span className="xs mut">{pm === 'UPI' ? 'GPay, PhonePe, Paytm' : pm === 'Cash' ? 'A waiter will come' : 'Debit or credit'}</span></button>)}</div></div>
-          {method !== 'Cash' && <span className="xs mut">Online payment isn&apos;t connected yet. Pay at the counter, and staff will confirm your share.</span>}
+          {canRedeem && <div className="card row" style={{ gap: 12, background: 'var(--sl)', borderColor: '#F5D9A6' }}><Icon n="gift" c="#B7791F" /><span className="col grow" style={{ gap: 1 }}><b className="sm">Use ₹{rewards!.value} off from your points</b><span className="xs mut">{rewards!.member!.points} points · staff confirm it</span></span><button className="btn dark sm" disabled={busy || b.pending} onClick={onRedeem}>Use</button></div>}
+          <div className="col" style={{ gap: 8 }}><b className="sm">Pay with</b><div className="card" style={{ padding: '4px 16px' }}>{methods.map(([pm, hint], i) => <button key={pm} className="row" style={{ width: '100%', padding: '14px 0', borderTop: i ? '1px solid var(--line2)' : 0 }} onClick={() => setMethod(pm)} aria-pressed={method === pm}>
+            <span style={{ width: 20, height: 20, borderRadius: '50%', border: method === pm ? '6px solid var(--g)' : '2px solid #C9CDD4', boxSizing: 'border-box' }} /><b className="grow" style={{ textAlign: 'left' }}>{pm === 'Online' ? 'Pay online' : pm}</b><span className="xs mut">{hint}</span></button>)}</div></div>
+          {method !== 'Cash' && method !== 'Online' && <span className="xs mut">{online ? 'Pay at the counter, and staff will confirm your share.' : 'Online payment isn\u2019t switched on here yet. Pay at the counter, and staff will confirm your share.'}</span>}
+          {b.pending && <div className="note s" role="status"><Icon n="clock" s={16} c="#B7791F" />Your last payment is waiting for staff to confirm it.</div>}
+          <button className="btn ghost sm" style={{ alignSelf: 'flex-start' }} onClick={onReceipt}><Icon n="receipt" s={16} />See the receipt</button>
           {err && <div className="note r" role="alert">{err}</div>}</>}
     </div>
     {b.items.length > 0 && b.remaining > 0 && <div className="pfoot"><div className="row between xs mut"><span>Your share {rs(amount)}{tipAmt ? ` + tip ${rs(tipAmt)}` : ''}</span><span>{others.length && amount < b.remaining ? `${others.slice(0, 2).join(', ')} pay${others.length === 1 ? 's' : ''} the rest` : ''}</span></div>
-      <button className="btn pri lg full" disabled={busy || amount <= 0} onClick={() => onPay({ split, custom: split === 'custom' ? Number(custom) || 0 : undefined, tipPct: tip, method })}>{amount > 0 ? `Pay ${rs(amount + tipAmt)}${method === 'Cash' ? ' in cash' : ` with ${method}`}` : 'Nothing to pay for this split'}</button></div>}
+      <button className="btn pri lg full" disabled={busy || amount <= 0 || !!b.pending} onClick={() => onPay({ split, custom: split === 'custom' ? Number(custom) || 0 : undefined, tipPct: tip, method })}>{amount > 0 ? `Pay ${rs(amount + tipAmt)}${method === 'Cash' ? ' in cash' : method === 'Online' ? ' online' : ` with ${method}`}` : 'Nothing to pay for this split'}</button></div>}
   </>;
 }
 

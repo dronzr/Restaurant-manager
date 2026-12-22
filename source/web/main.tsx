@@ -4,6 +4,9 @@ import GuestApp from '@/components/GuestApp';
 import StaffApp from '@/components/StaffApp';
 import KitchenApp from '@/components/KitchenApp';
 import OwnerApp from '@/components/OwnerApp';
+import OrdersApp from '@/components/OrdersApp';
+import DisplayApp from '@/components/DisplayApp';
+import Product from '@/components/Product';
 import Setup from '@/app/setup/page';
 import { api } from '@/components/client';
 import { Icon } from '@/components/ui';
@@ -33,7 +36,8 @@ function Home() {
         {step(2, 'Type the 4-digit table code', 'Your waiter gives it to you when you sit down. It keeps ordering to people at the table.')}
         {step(3, 'Order, play, and pay your share', 'Track your food, call a waiter, play games with your table while you wait, and split the bill.')}</section>
       <section className="card col" style={{ gap: 12 }}><b>Staff</b><span className="sm mut">Sign in with your PIN.</span>
-        <div className="row wrap" style={{ gap: 10 }}><a className="btn pri md" href={`?r=${slug}&v=staff`}>Floor</a><a className="btn ghost md" href={`?r=${slug}&v=kitchen`}>Kitchen display</a><a className="btn ghost md" href={`?r=${slug}&v=owner`}>Owner</a></div></section>
+        <div className="row wrap" style={{ gap: 10 }}><a className="btn pri md" href={`?r=${slug}&v=staff`}>Floor</a><a className="btn ghost md" href={`?r=${slug}&v=orders`}>All orders</a><a className="btn ghost md" href={`?r=${slug}&v=kitchen`}>Kitchen display</a><a className="btn ghost md" href={`?r=${slug}&v=owner`}>Owner</a><a className="btn ghost md" href={`?r=${slug}&v=display`}>Waiting display</a></div></section>
+      <a href="?v=product" className="row sm mut" style={{ gap: 8, textDecoration: 'none', justifyContent: 'center' }}><span className="hf b" style={{ color: 'var(--ink)' }}>Restaurant Manager</span>· QR ordering, kitchen display and games for restaurants</a>
     </div>
   </div>;
 }
@@ -41,8 +45,14 @@ function Home() {
 const el = t > 0 ? <GuestApp slug={slug} table={t} k={p.get('k') || ''} />
   : v === 'staff' || v === 'stock' ? <StaffApp slug={slug} view={v} />
   : v === 'kitchen' ? <KitchenApp slug={slug} />
+  : v === 'orders' ? <OrdersApp slug={slug} />
+  : v === 'display' ? <DisplayApp slug={slug} />
+  : v === 'product' ? <Product slug={slug} />
   : v === 'owner' ? <OwnerApp slug={slug} />
   : v === 'setup' ? <Setup />
   : <Home />;
-document.title = t > 0 ? 'Menu' : v === 'kitchen' ? 'Kitchen' : v === 'owner' ? 'Owner' : v === 'staff' ? 'Floor' : v === 'stock' ? 'Menu stock' : v === 'setup' ? 'Set up' : document.title;
+document.title = t > 0 ? 'Menu' : v === 'orders' ? 'All orders' : v === 'display' ? 'Waiting display' : v === 'product' ? 'Restaurant Manager' : v === 'kitchen' ? 'Kitchen' : v === 'owner' ? 'Owner' : v === 'staff' ? 'Floor' : v === 'stock' ? 'Menu stock' : v === 'setup' ? 'Set up' : document.title;
 createRoot(document.getElementById('root')!).render(el);
+
+// Installable app: works offline for the screen shell, always fetches live data from the server.
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => null);

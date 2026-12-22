@@ -19,7 +19,7 @@ export function GET(_req: NextRequest, ctx: Ctx) {
       const stage = left.every(i => i.status === 'ready') ? 'ready' : left.some(i => i.status === 'cooking' || i.status === 'ready') ? 'cooking' : 'queued';
       return { number: o.number, table: tableOf(o.session_id), stage, items: left.reduce((a, i) => a + i.qty, 0), since: o.confirmed_at || o.created_at };
     }).sort((a, b) => a.since.localeCompare(b.since));
-    const board = r.games_on ? (await scoreboard(r, null)).slice(0, 6) : [];
+    const board = r.games_on ? (await scoreboard(r, null)).slice(0, 6).map(b => ({ table: b.table, team: b.team, points: b.points, wins: b.wins })) : [];
     return ok({
       restaurant: { name: r.name, tagline: r.tagline }, topics: [topics.display(r.id)],
       orders: view, board, prize: r.games_on && r.prize ? { prize: r.prize, time: r.prize_time } : null, seated: sessions.length, now: Date.now(),
