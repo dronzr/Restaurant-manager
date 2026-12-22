@@ -40,4 +40,7 @@ const csp = [
 fs.writeFileSync(path.join(root, 'out/site/index.html'), fs.readFileSync(path.join(root, 'web/index.html'), 'utf8').replace('__CSP__', csp));
 for (const f of ['manifest.webmanifest', 'sw.js', 'icon-192.png', 'icon-512.png']) fs.copyFileSync(path.join(root, 'web', f), path.join(root, 'out/site', f));
 fs.writeFileSync(path.join(root, 'out/site/.nojekyll'), '');
+// The same screens for the Android and iPhone apps (mobile/), without the website's offline worker.
+fs.rmSync(path.join(root, 'out/app'), { recursive: true, force: true });
+fs.cpSync(path.join(root, 'out/site'), path.join(root, 'out/app'), { recursive: true, filter: f => !/sw\.js$|\.nojekyll$/.test(f) });
 console.log('built');

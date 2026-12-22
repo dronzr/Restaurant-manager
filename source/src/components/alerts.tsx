@@ -7,9 +7,16 @@ import { Icon } from './ui';
 // because browsers only allow sound after a tap.
 const KEY = 'rm-sound';
 let ctx: AudioContext | null = null;
-type Native = { Capacitor?: { isNativePlatform?: () => boolean; Plugins?: { LocalNotifications?: { schedule(o: unknown): Promise<unknown>; requestPermissions(): Promise<unknown> }; KeepAwake?: { keepAwake(): Promise<unknown> } } } };
-const native = () => (window as unknown as Native).Capacitor;
-export const isApp = () => !!native()?.isNativePlatform?.();
+// Inside the Android or iPhone app, Capacitor's native bridge provides these plugins.
+type Plug = { LocalNotifications?: { schedule(o: unknown): Promise<unknown>; requestPermissions(): Promise<unknown> }; KeepAwake?: { keepAwake(): Promise<unknown> } };
+type Native = { Capacitor?: { isNativePlatform?: () => boolean; Plugins?: Record<string, unknown>; registerPlugin?: (n: string) => unknown } };
+function native(): { isNativePlatform?: () => boolean; Plugins?: Plug } | undefined {
+  const c = (window as unknown as Native).Capacitor;
+  if (!c?.isNativePlatform?.()) return undefined;
+  const get = (n: string) => (c.Plugins?.[n] || c.registerPlugin?.(n)) as never;
+  return { isNativePlatform: c.isNativePlatform, Plugins: { LocalNotifications: get('LocalNotifications'), KeepAwake: get('KeepAwake') } };
+}
+export const isApp = () => !!native();
 
 export function chime(kind: 'order' | 'call' = 'order') {
   try {

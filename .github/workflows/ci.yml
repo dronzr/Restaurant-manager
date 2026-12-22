@@ -80,3 +80,57 @@ jobs:
           name: screenshots
           path: source/tests/shots
           retention-days: 14
+
+  android:
+    name: Android app (APK)
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Build the screens
+        working-directory: source
+        run: npm ci && npm run build
+      - name: Build the Android app
+        working-directory: source/mobile
+        run: |
+          npm ci
+          npx cap sync android
+          cd android && ./gradlew --no-daemon assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: restaurant-manager-android
+          path: source/mobile/android/app/build/outputs/apk/debug/*.apk
+          retention-days: 30
+
+  ios:
+    name: iPhone app (simulator build)
+    needs: test
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the screens
+        working-directory: source
+        run: npm ci && npm run build
+      - name: Build the iPhone app
+        working-directory: source/mobile
+        run: |
+          set -o pipefail
+          npm ci
+          npx cap sync ios
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build | tail -20
+          cd build/Build/Products/Debug-iphonesimulator && zip -qr "$GITHUB_WORKSPACE/RestaurantManager-simulator.zip" App.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: restaurant-manager-ios-simulator
+          path: RestaurantManager-simulator.zip
+          retention-days: 30

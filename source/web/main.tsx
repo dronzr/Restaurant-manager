@@ -7,13 +7,16 @@ import OwnerApp from '@/components/OwnerApp';
 import OrdersApp from '@/components/OrdersApp';
 import DisplayApp from '@/components/DisplayApp';
 import Product from '@/components/Product';
+import AppHome from '@/components/AppHome';
+import { isApp } from '@/components/alerts';
 import Setup from '@/app/setup/page';
 import { api } from '@/components/client';
 import { Icon } from '@/components/ui';
 
 declare const __DEFAULT_SLUG__: string;
 const p = new URLSearchParams(location.search);
-const slug = (p.get('r') || __DEFAULT_SLUG__).toLowerCase();
+const saved = (() => { try { return isApp() ? localStorage.getItem('rm-slug') : null; } catch { return null; } })();
+const slug = (p.get('r') || saved || __DEFAULT_SLUG__).toLowerCase();
 const v = p.get('v') || '';
 const t = Number(p.get('t'));
 
@@ -50,9 +53,10 @@ const el = t > 0 ? <GuestApp slug={slug} table={t} k={p.get('k') || ''} />
   : v === 'product' ? <Product slug={slug} />
   : v === 'owner' ? <OwnerApp slug={slug} />
   : v === 'setup' ? <Setup />
+  : isApp() ? <AppHome slug={slug} />
   : <Home />;
 document.title = t > 0 ? 'Menu' : v === 'orders' ? 'All orders' : v === 'display' ? 'Waiting display' : v === 'product' ? 'Restaurant Manager' : v === 'kitchen' ? 'Kitchen' : v === 'owner' ? 'Owner' : v === 'staff' ? 'Floor' : v === 'stock' ? 'Menu stock' : v === 'setup' ? 'Set up' : document.title;
 createRoot(document.getElementById('root')!).render(el);
 
 // Installable app: works offline for the screen shell, always fetches live data from the server.
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => null);
+if ('serviceWorker' in navigator && location.protocol === 'https:' && !isApp()) navigator.serviceWorker.register('sw.js').catch(() => null);

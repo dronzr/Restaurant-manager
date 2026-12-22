@@ -1,0 +1,12 @@
+{
+  "appId": "in.dronzr.restaurantmanager",
+  "appName": "Restaurant Manager",
+  "webDir": "../out/app",
+  "android": { "allowMixedContent": false, "captureInput": true },
+  "ios": { "contentInset": "never", "scheme": "Restaurant Manager" },
+  "plugins": {
+    "SplashScreen": { "launchShowDuration": 600, "backgroundColor": "#0E7A5A", "showSpinner": false },
+    "LocalNotifications": { "iconColor": "#0E7A5A" },
+    "StatusBar": { "style": "DARK", "backgroundColor": "#0E7A5A" }
+  }
+}
