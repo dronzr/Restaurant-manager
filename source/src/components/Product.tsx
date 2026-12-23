@@ -33,5 +33,6 @@ export default function Product({ slug }: { slug: string }) {
       <section className="card col" style={{ gap: 10, background: 'var(--surf)' }}><b className="h3">How it&apos;s built</b>
         <span className="sm mut" style={{ lineHeight: '22px' }}>React on GitHub Pages, a Supabase Edge Function and Postgres in Mumbai, live updates over Supabase Realtime, and Capacitor for the Android and iPhone apps. Every security check runs on the server, and 49 automated tests play a guest, a waiter, a cook, the owner and an attacker on every change.</span></section>
     </main>
+    <footer className="sm mut" style={{ maxWidth: 1040, margin: '0 auto', padding: '0 24px 40px', textAlign: 'center' }}>Designed and developed by <a href="https://deepakdohaiya.vercel.app" target="_blank" rel="noopener" style={{ color: 'var(--ink)', fontWeight: 700 }}>Deepak Dohaiya</a></footer>
   </div>;
 }

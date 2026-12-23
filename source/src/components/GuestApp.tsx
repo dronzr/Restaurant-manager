@@ -296,6 +296,7 @@ export default function GuestApp({ slug, table, k }: { slug: string; table: numb
                 : <button className="add" onClick={() => joined ? (m.price_half || m.spice || (m.deal_eligible && R.deal) ? openDish(m) : bump(m, 1)) : (data.tableOpen ? setJoinOpen(true) : toast.show('Ordering opens when your waiter seats you'))} aria-label={`Add ${m.name}`}>ADD{(m.price_half || m.spice) && joined ? <sup style={{ fontSize: 11 }}>+</sup> : null}</button>)}</div>
           </div>; })}</section>) : <p className="mut" style={{ padding: '20px 0' }}>No dishes match. Try fewer filters.</p>}
       </div>
+      <p className="xs mut center" style={{ padding: '0 20px 24px' }}>Designed and developed by <a href="https://deepakdohaiya.vercel.app" target="_blank" rel="noopener" style={{ color: 'var(--ink)', fontWeight: 700 }}>Deepak Dohaiya</a></p>
       {joined && cartQty > 0 && <button className="cartbar" onClick={() => setStep('cart')}><span className="col" style={{ gap: 1, textAlign: 'left' }}><b>{cartQty} item{cartQty > 1 ? 's' : ''} · {rs(cartTotal)}</b>{savings > 0 && <span className="xs" style={{ color: '#CDEBDF' }}>Includes {R.deal?.name} deal</span>}</span><span className="row b" style={{ gap: 4 }}>View order<Icon n="chev" s={18} c="#fff" /></span></button>}
     </>;
   }

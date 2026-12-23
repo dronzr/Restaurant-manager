@@ -41,6 +41,7 @@ function Home() {
       <section className="card col" style={{ gap: 12 }}><b>Staff</b><span className="sm mut">Sign in with your PIN.</span>
         <div className="row wrap" style={{ gap: 10 }}><a className="btn pri md" href={`?r=${slug}&v=staff`}>Floor</a><a className="btn ghost md" href={`?r=${slug}&v=orders`}>All orders</a><a className="btn ghost md" href={`?r=${slug}&v=kitchen`}>Kitchen display</a><a className="btn ghost md" href={`?r=${slug}&v=owner`}>Owner</a><a className="btn ghost md" href={`?r=${slug}&v=display`}>Waiting display</a></div></section>
       <a href="?v=product" className="row sm mut" style={{ gap: 8, textDecoration: 'none', justifyContent: 'center' }}><span className="hf b" style={{ color: 'var(--ink)' }}>Restaurant Manager</span>· QR ordering, kitchen display and games for restaurants</a>
+      <p className="xs mut center">Designed and developed by <a href="https://deepakdohaiya.vercel.app" target="_blank" rel="noopener" style={{ color: 'var(--ink)', fontWeight: 700 }}>Deepak Dohaiya</a></p>
     </div>
   </div>;
 }
